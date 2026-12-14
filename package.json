@@ -39,8 +39,13 @@
     },
     "./styles.css": "./dist/styles.css"
   },
+  "imports": {
+    "#default-worker": {
+      "browser": "./src/core/default-worker.ts",
+      "default": "./src/core/no-default-worker.ts"
+    }
+  },
   "sideEffects": [
-    "./src/core/default-worker.ts",
     "./src/embed.ts",
     "./dist/index.js",
     "./dist/core.js",

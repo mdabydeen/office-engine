@@ -1,6 +1,5 @@
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import './core/default-worker'
 import { DocViewer, type DocViewerProps } from './react/DocViewer'
 import type { Icons } from './react/edit/Toolbar'
 import type { StringsOverride } from './react/strings'
