@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { CollabHub } from '../src/collab/hub'
 import { CollabSession, type Adapter } from '../src/collab/session'
 import { MemoryTransport, type Transport } from '../src/collab/transport'
-import { PEER_COLORS, type ClientMsg, type HubMsg } from '../src/collab/protocol'
+import { OPS_REV, PEER_COLORS, type ClientMsg, type HubMsg } from '../src/collab/protocol'
 import { decode, encode } from '../src/collab/codec'
 
 type TOp = { t: 'ins'; at: number; s: string } | { t: 'del'; at: number; n: number } | { t: 'set'; k: string; v: number } | { t: 'clear' }
@@ -205,7 +205,7 @@ describe('collab', () => {
       expect(() => send(bad)).not.toThrow()
       expect(got).toEqual([{ t: 'error', message: 'Malformed message' }])
     }
-    send({ t: 'hello', room: 'w', user: { name: 42, color: 'url(https://example.com/x)' } })
+    send({ t: 'hello', room: 'w', user: { name: 42, color: 'url(https://example.com/x)' }, rev: OPS_REV })
     await sleep(5)
     const welcome = got.find((m) => m.t === 'welcome')
     expect(welcome).toBeDefined()

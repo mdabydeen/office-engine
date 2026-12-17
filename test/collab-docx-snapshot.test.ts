@@ -7,7 +7,7 @@ import { compact, startCollab, type Collab } from '../src/collab'
 import { decode, encode } from '../src/collab/codec'
 import { docxHost, docxWritten } from '../src/collab/docx-host'
 import { CollabHub } from '../src/collab/hub'
-import type { HubMsg, Snapshot } from '../src/collab/protocol'
+import { OPS_REV, type HubMsg, type Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import type { Block, Paragraph } from '../src/core/docx/types'
 import { DocumentClient } from '../src/core/worker/client'
@@ -192,13 +192,14 @@ describe('DOCX snapshots', () => {
     const peers = hub.rooms.get('d')!.peers.size
     const got: HubMsg[] = []
     const conn = hub.connect((m) => got.push(m))
-    conn.receive({ t: 'hello', room: 'd', user: { name: 'old' }, base: snap.seq })
+    // (a client of the room's revision that does not say it can apply `init`)
+    conn.receive({ t: 'hello', room: 'd', user: { name: 'old' }, base: snap.seq, rev: OPS_REV })
     for (let i = 0; i < 100 && !got.length; i++) await sleep(5)
     expect(got).toEqual([{ t: 'error', message: 'This shared document needs a newer version of the editor' }])
     expect(hub.rooms.get('d')!.peers.size).toBe(peers)
     // from the upload (seq 0), the whole history: as before
     const got0: HubMsg[] = []
-    hub.connect((m) => got0.push(m)).receive({ t: 'hello', room: 'd', user: { name: 'old' } })
+    hub.connect((m) => got0.push(m)).receive({ t: 'hello', room: 'd', user: { name: 'old' }, rev: OPS_REV })
     for (let i = 0; i < 100 && !got0.length; i++) await sleep(5)
     expect(got0[0]).toMatchObject({ t: 'welcome', from: 0 })
     expect((got0[0] as Extract<HubMsg, { t: 'welcome' }>).init).toBeUndefined()

@@ -7,6 +7,16 @@
  * client that applies the log ends up with the same document.
  */
 
+/**
+ * The revision of the operations a client speaks: raised when operations change so that a client from before cannot
+ * apply them, or would hold another document after them. A room's copies all speak one revision, the highest that
+ * joined it (see `CollabHub`): a client of a lower one is refused, and told to load the newer editor.
+ *
+ * - 1: XLSX and PPTX operations carry their content (a slide's text as paragraphs, what an undo takes back), comments
+ *   are kept as the file gives them back
+ */
+export const OPS_REV = 1
+
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
   id?: string
@@ -35,6 +45,8 @@ export interface Batch<Op = unknown> {
   time?: number
   /** author: user id, else name */
   user?: string
+  /** the revision of the client that made it (`OPS_REV`; none: a client from before revisions) */
+  rev?: number
 }
 
 /** A batch the way every client applies it: its ops transformed against the concurrent batches sequenced before it. */
@@ -66,6 +78,8 @@ export interface Snapshot<Op = unknown> {
   init?: Op[]
   /** with `init`: the fingerprint (`Adapter.digest`) of the file they apply to, as a copy holds it once opened */
   origin?: string
+  /** the highest revision among the batches it holds (`Batch.rev`; none: 0): a client of a lower one cannot join the room */
+  rev?: number
 }
 
 export type ClientMsg =
@@ -75,9 +89,10 @@ export type ClientMsg =
    * and `last`, that batch's id (the hub checks it holds that batch at `have`: a hub that lost batches and numbered
    * others in their place would otherwise be taken for the same history); `site` and `key`, the site it had and the
    * key the hub gave with it, to have that site again. `init`: the client can join from a snapshot that has `init`
-   * (see `Snapshot.init`); one that does not say is refused such a snapshot.
+   * (see `Snapshot.init`); one that does not say is refused such a snapshot. `rev`: the revision of the operations it
+   * speaks (`OPS_REV`; a client from before revisions says none, and is of revision 0).
    */
-  | { t: 'hello'; room: string; user: UserInfo; have?: number; last?: string; site?: number; key?: string; base?: number; init?: boolean }
+  | { t: 'hello'; room: string; user: UserInfo; have?: number; last?: string; site?: number; key?: string; base?: number; init?: boolean; rev?: number }
   | { t: 'ops'; id: string; base: number; ops: unknown[] }
   | { t: 'presence'; data: unknown }
   /**
@@ -103,6 +118,7 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
     if (typeof m.room !== 'string' || !m.room || m.room.length > 1024 || !u || typeof u !== 'object') return null
     if (!optCount(m.have) || !optCount(m.site) || !optCount(m.base) || !optText(m.last) || !optText(m.key)) return null
     if (m.init !== undefined && typeof m.init !== 'boolean') return null
+    if (!optCount(m.rev)) return null
     const user: UserInfo = { name: typeof u.name === 'string' ? u.name.slice(0, 200) : '' }
     if (typeof u.id === 'string') user.id = u.id.slice(0, 200)
     if (typeof u.color === 'string') user.color = u.color.slice(0, 64)
@@ -114,6 +130,7 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
       ...(m.key !== undefined ? { key: m.key } : {}),
       ...(m.base !== undefined ? { base: m.base } : {}),
       ...(m.init ? { init: true } : {}),
+      ...(m.rev ? { rev: m.rev } : {}),
     }
   }
   if (m.t === 'digest') return count(m.seq) && typeof m.d === 'string' && m.d && m.d.length <= 200 ? { t: 'digest', seq: m.seq, d: m.d } : null

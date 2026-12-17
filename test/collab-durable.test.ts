@@ -3,7 +3,7 @@ import { CollabHub, type HubOptions } from '../src/collab/hub'
 import { CollabSession, type Adapter } from '../src/collab/session'
 import { MemoryBlobStore, RoomStore } from '../src/collab/store'
 import { MemoryTransport } from '../src/collab/transport'
-import type { Batch, HubMsg } from '../src/collab/protocol'
+import { OPS_REV, type Batch, type HubMsg } from '../src/collab/protocol'
 
 /** a document that is a list of words: every op appends one (order is all there is to merge) */
 class Words implements Adapter<string> {
@@ -216,7 +216,7 @@ describe('sites', () => {
     const msgs: HubMsg[] = []
     const conn = hub.connect((m) => msgs.push(m))
     a.transport.drop()
-    conn.receive({ t: 'hello', room: 'r', user: { name: 'Eve' }, have: 0, site, key: 'not-the-key' })
+    conn.receive({ t: 'hello', room: 'r', user: { name: 'Eve' }, have: 0, site, key: 'not-the-key', rev: OPS_REV })
     await until(() => msgs.length > 0, 'welcome')
     const w = msgs[0] as Extract<HubMsg, { t: 'welcome' }>
     expect(w.t).toBe('welcome')
@@ -237,7 +237,7 @@ describe('batches the room could not merge for everyone are refused', () => {
     expect(hub.snapshot('r', { seq: 6, ctx: a.session.context(2) })).toBe(true)
     const msgs: HubMsg[] = []
     const conn = hub.connect((m) => msgs.push(m))
-    conn.receive({ t: 'hello', room: 'r', user: { name: 'Old' }, have: 3 })
+    conn.receive({ t: 'hello', room: 'r', user: { name: 'Old' }, have: 3, rev: OPS_REV })
     await until(() => msgs.some((m) => m.t === 'welcome'), 'welcome')
     conn.receive({ t: 'ops', id: 'late', base: 3, ops: ['x'] })
     await until(() => msgs.some((m) => m.t === 'error'), 'refused')

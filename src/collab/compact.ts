@@ -18,7 +18,7 @@ import type { DocxOp } from './docx'
 import { docxHost, docxWritten } from './docx-host'
 import { docxInit } from './docx-snapshot'
 import { startCollab } from './index'
-import type { Batch, ClientMsg, HubMsg, Snapshot } from './protocol'
+import { OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from './protocol'
 import type { Transport, TransportStatus } from './transport'
 
 export interface CompactOptions {
@@ -72,6 +72,11 @@ export async function compact(client: DocumentClient, opts: CompactOptions): Pro
     if (b.seq !== from.seq + i + 1) throw new Error(`compact: batch ${from.seq + i + 1} is missing`)
   })
   const seq = from.seq + batches.length
+  // The revision of the clients that made what the snapshot holds (one of a lower revision cannot join from it). A
+  // history made by a newer editor than this one is not applied: what it would build is not the room's document.
+  let rev = from.rev ?? 0
+  for (const b of batches) if ((b.rev ?? 0) > rev) rev = b.rev!
+  if (rev > OPS_REV) throw new Error(`compact: the room is edited with a newer version of the editor (revision ${rev}) than this one (${OPS_REV})`)
   // (the upload as read: what the new `init` changes, and the fingerprint a copy that joins checks its file against)
   const initial = host?.st.blocks.slice()
   let origin = from.origin
@@ -96,6 +101,7 @@ export async function compact(client: DocumentClient, opts: CompactOptions): Pro
     if (host) await docxWritten(host)
     if (collab.session.rev !== seq) throw new Error(`compact: stopped at ${collab.session.rev} of ${seq}`)
     const snap: Snapshot = { seq, ctx: collab.session.context(opts.window ?? 1000) }
+    if (rev) snap.rev = rev
     if (host) {
       const ops = [...(from.init ?? []), ...batches.flatMap((b) => (Array.isArray(b.ops) ? b.ops : []))] as DocxOp[]
       snap.init = docxInit(initial!, host.st.blocks, ops)

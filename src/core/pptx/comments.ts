@@ -271,7 +271,10 @@ function linkSlide(xml: string, rid: string | null): string {
   return out.slice(0, close) + `<${P}extLst>${mine(P)}</${P}extLst>` + out.slice(close)
 }
 
-/** writes the comments of every slide that has (or had) some, as modern comments */
+/**
+ * Writes into `pkg` (a copy of the presentation's package, made for one save) the comments of every slide that has
+ * (or had) some, as modern comments. Nothing is kept from one save to the next.
+ */
 export async function writePptxComments(pkg: OpcPackage, presPath: string, store: PptxComments, slides: { path: string }[]): Promise<void> {
   const threads = store.threads()
   // The authors this save names: those of the comments there are and the people they mention, and no other (the list
@@ -356,16 +359,17 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
           `<p188:author id="${a.id}" name="${escAttr(a.name)}" initials="${escAttr(a.initials ?? '')}" userId="${escAttr(a.userId ?? a.name)}" providerId="${escAttr(a.providerId ?? 'None')}"/>`,
       )
       .join('')}</p188:authorLst>`
-    if (!store.authorsPath) {
-      store.authorsPath = pkg.has('ppt/authors.xml') ? pkg.freeName('ppt', 'authors', 'xml') : 'ppt/authors.xml'
-      await pkg.addRel(presPath, REL_AUTHORS, store.authorsPath)
-      await pkg.setContentType(store.authorsPath, CT_AUTHORS)
+    // (the part the file has for them, or one made in `pkg`, the copy of the package this save writes)
+    let path = store.authorsPath
+    if (!path) {
+      path = pkg.has('ppt/authors.xml') ? pkg.freeName('ppt', 'authors', 'xml') : 'ppt/authors.xml'
+      await pkg.addRel(presPath, REL_AUTHORS, path)
+      await pkg.setContentType(path, CT_AUTHORS)
     }
-    pkg.setPart(store.authorsPath, xml)
-  } else if (store.authorsPath) {
+    pkg.setPart(path, xml)
+  } else if (store.authorsPath && pkg.has(store.authorsPath)) {
     // no comment left: the list of the people who wrote them goes too (nothing names them)
-    if (pkg.has(store.authorsPath)) await pkg.removeParts([store.authorsPath])
-    store.authorsPath = undefined
+    await pkg.removeParts([store.authorsPath])
   }
 }
 

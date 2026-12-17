@@ -54,11 +54,8 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
   /** persons as read, by GUID */
   readonly persons = new Map<string, Person>()
   personsPath?: string
-  /**
-   * sheet path → its comment parts as found / written (`linked`: the sheet's <legacyDrawing> was added here;
-   * `vmlRead`: the drawing as the file had it, null: none, kept the first time the sheet's comments are written)
-   */
-  readonly parts = new Map<string, { threaded?: string; legacy?: string; vml?: string; vmlRid?: string; linked?: boolean; vmlRead?: string | null }>()
+  /** sheet path → its comment parts as the file has them (a save writes into a copy of the package: nothing of it is kept here) */
+  readonly parts = new Map<string, { threaded?: string; legacy?: string; vml?: string; vmlRid?: string }>()
   // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`)
   protected override ranked = false
 
@@ -97,20 +94,6 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
     for (const x of this.map.values()) if (x.parent === c.id) return undefined
     const { at: _at, done: _done, ...rest } = c
     return { ...rest, parent: there.id }
-  }
-
-  /**
-   * The sheets whose comments changed since the file was read: their comment parts are written again. Also the sheet
-   * of a comment that was made here and is gone: a save in between wrote it into a part, which would keep it.
-   */
-  readonly stale = new Set<string>()
-
-  override set(id: string, c: DocComment | null): DocComment | null {
-    for (const x of [this.map.get(id), c]) {
-      const at = (x?.parent ? this.map.get(x.parent) : x)?.at
-      if (at && 'sheet' in at) this.stale.add(at.sheet)
-    }
-    return super.set(id, c)
   }
 }
 
@@ -434,8 +417,9 @@ function linkSheet(pkg: OpcPackage, path: string, rid: string | null) {
 }
 
 /**
- * Writes the comments of every sheet that has (or had) some: threaded comments, persons, the legacy comments with their
- * VML. Sheets that keep no comment lose those parts. A sheet none of whose comments changed is left as the file has it
+ * Writes into `pkg` (a copy of the workbook's package, made for one save) the comments of every sheet that has (or
+ * had) some: threaded comments, persons, the legacy comments with their VML. Nothing is kept from one save to the
+ * next: what is written is what the comments are and what the file has. Sheets that keep no comment lose those parts. A sheet none of whose comments changed is left as the file has it
  * (its parts, its note shapes), and in a sheet that changed the shape of a note that was in the file stays the one it
  * was (its size, its place, whether it shows): only the notes that are new get the default one.
  */
@@ -466,7 +450,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
     list.push(t)
   }
   // the sheets with a comment that was added, changed, moved or deleted (the others have nothing to write)
-  const changed = new Set<string>(store.stale)
+  const changed = new Set<string>()
   for (const id of store.touched) {
     const o = store.orig.get(id)
     if (o) changed.add(o.sheet)
@@ -485,20 +469,13 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
       const y = b.root.at as { r: number; c: number }
       return x.r - y.r || x.c - y.c
     })
-    const parts = store.parts.get(s.path) ?? {}
-    store.parts.set(s.path, parts)
-    if (!list.length && !parts.threaded && !parts.legacy) {
-      // Its comments went at a save before, with their drawing: the sheet, when it is written again from the file
-      // (which points at that drawing), is told again that it has none. A link left there names a relationship that
-      // is gone.
-      if (parts.vmlRead !== undefined && !parts.vml) linkSheet(pkg, s.path, null)
-      continue
-    }
-    // every save starts from the drawing as the file had it: one built on the last save's would no longer find the
-    // shape of a note where the file had it (a note moved since would lose its own box), and would number new shapes
-    // after the last save's (two replicas, or two saves, would not write the same drawing)
-    if (parts.vmlRead === undefined) parts.vmlRead = parts.vml && pkg.has(parts.vml) ? await pkg.text(parts.vml) : null
-    const oldVml = parts.vmlRead ?? undefined
+    // (the parts the file has for the sheet: what is made here is made in `pkg`, a copy of the package for this save)
+    const parts: { threaded?: string; legacy?: string; vml?: string; vmlRid?: string; linked?: boolean } = { ...store.parts.get(s.path) }
+    if (!list.length && !parts.threaded && !parts.legacy) continue
+    // every save starts from the drawing as the file has it: the shape of a note is found where the file had it (a
+    // note moved since keeps its own box), and new shapes are numbered from there (two replicas, or two saves, write
+    // the same drawing)
+    const oldVml = parts.vml && pkg.has(parts.vml) ? await pkg.text(parts.vml) : undefined
     if (!list.length) {
       // the sheet's last comment went; a drawing that also holds other shapes (form controls) stays, without the notes
       const rest = oldVml && vmlWith(oldVml, '', block)
@@ -506,13 +483,8 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
       // (with what only they held up: the pictures of the drawing, their relationships, their content types)
       const gone = [parts.threaded, parts.legacy, keepVml ? undefined : parts.vml].filter((p): p is string => !!p && pkg.has(p))
       if (gone.length) await pkg.removeParts(gone)
-      if (keepVml) {
-        pkg.setPart(parts.vml!, rest)
-        store.parts.set(s.path, { vml: parts.vml, vmlRid: parts.vmlRid, vmlRead: parts.vmlRead })
-      } else {
-        store.parts.set(s.path, { vmlRead: parts.vmlRead })
-        linkSheet(pkg, s.path, null)
-      }
+      if (keepVml) pkg.setPart(parts.vml!, rest)
+      else linkSheet(pkg, s.path, null)
       continue
     }
     // one thread per cell: a second root on a cell answers the first (Excel shows one)
@@ -621,22 +593,22 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
   // the people who wrote them goes too: nothing names them)
   let threaded = false
   for (const s of sheets) for (const r of (await pkg.rels(s.path)).values()) if (!r.external && r.type === REL_THREADED && pkg.has(r.target)) threaded = true
+  let personsPath = store.personsPath
   if (!threaded) {
-    if (store.personsPath && pkg.has(store.personsPath)) await pkg.removeParts([store.personsPath])
-    store.personsPath = undefined
+    if (personsPath && pkg.has(personsPath)) await pkg.removeParts([personsPath])
   } else if (persons.size) {
     // (in the order of their ids: the list is the same whatever order the comments were made in)
     const xml = `${XML_HEAD}<personList xmlns="${TC_NS}" xmlns:x="${MAIN_NS}">${[...persons.values()]
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .map((p) => `<person displayName="${escAttr(p.name)}" id="${p.id}"${p.userId ? ` userId="${escAttr(p.userId)}"` : ''}${p.providerId ? ` providerId="${escAttr(p.providerId)}"` : ''}/>`)
       .join('')}</personList>`
-    if (!store.personsPath) {
-      store.personsPath = 'xl/persons/person.xml'
-      if (pkg.has(store.personsPath)) store.personsPath = pkg.freeName('xl/persons', 'person', 'xml')
-      await pkg.addRel(wbPath, REL_PERSON, store.personsPath)
-      await pkg.setContentType(store.personsPath, CT_PERSON)
+    if (!personsPath) {
+      personsPath = 'xl/persons/person.xml'
+      if (pkg.has(personsPath)) personsPath = pkg.freeName('xl/persons', 'person', 'xml')
+      await pkg.addRel(wbPath, REL_PERSON, personsPath)
+      await pkg.setContentType(personsPath, CT_PERSON)
     }
-    pkg.setPart(store.personsPath, xml)
+    pkg.setPart(personsPath, xml)
   }
   void relsPathFor
 }

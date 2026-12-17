@@ -96,6 +96,18 @@ export class MarkTracker {
     }
   }
 
+  /**
+   * What `key` marks was worked out again and found as it is (a formula computed anew that gives the value it had).
+   * By something that is not taken back, that makes the mark its own: a pending operation set it, with the value the
+   * cell has now, and a collaborator's edit of another cell the formula reads would have set it too, had it come
+   * first. With the pending one taken back the cell is what that edit makes it, not what the file has.
+   */
+  seen(on: MarkSet | MarkFlags, key: number) {
+    if (this.mode !== null) return
+    const o = this.owned.get(on)?.get(key)
+    if (o) o.base = true
+  }
+
   /** the marks set from now on are `owner`'s (null: nobody's, they stay) */
   run(owner: MarkOwner | null) {
     this.mode = owner
