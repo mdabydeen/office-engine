@@ -206,7 +206,8 @@ export interface Ctx {
 
 /** per-format part of the fuzzer */
 export interface Driver {
-  base(): Promise<Blob>
+  /** the file a run starts from (`variant`: another one of the driver's, see `FuzzOptions.base`) */
+  base(variant?: string): Promise<Blob>
   /** after DocumentClient.open, before the session starts */
   prepare(client: DocumentClient): Promise<void>
   /** the next action of replica `who` (pure function of `rng` and the generator state `g`) */
@@ -282,27 +283,64 @@ const STYLES =
   '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>' +
   '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
 
-const xBase = () =>
-  book({
+/**
+ * A number as Excel writes one: 17 significant digits, the zeros at the end left out (`1.1` is `1.1000000000000001`).
+ * It reads back as the same number, and is not how this engine writes it (the shortest text that reads back): a cell
+ * one replica writes again and another leaves as the file has it then differs in the bytes.
+ */
+const excelNumber = (x: number): string => {
+  const s = x.toPrecision(17)
+  return s.includes('e') || !s.includes('.') ? String(x) : s.replace(/0+$/, '').replace(/\.$/, '')
+}
+
+/** the cells of a sheet with their numbers written as Excel writes them */
+const excelRows = (xml: string) => xml.replace(/<v>(-?\d+(?:\.\d+)?)<\/v>/g, (_, n: string) => `<v>${excelNumber(Number(n))}</v>`)
+
+/**
+ * `variant` `excel`: the same workbook as Excel would have saved it, with prices and numbers that are no binary
+ * fractions (so their text has 17 digits) and the totals as their formulas give them. Beside the cells the actions
+ * edit it has formulas whose value one of the cells they read can hide from another (`MIN`, `MAX`, `IF(OR(…))`): two
+ * edits made at once then change such a value and change it back in one copy, and leave it alone in the other.
+ */
+const xBase = (variant?: string) => {
+  const excel = variant === 'excel'
+  const price = excel ? [1.1, 2.2, 0.7, 9.3, 1.9, 0.3, 2.6, 0.1] : [1.5, 2.25, 0.5, 9, 1, 0.75, 2, 0.25]
+  const qty = [3, 2, 7, 1, 5, 4, 9, 6]
+  const items: [string, string][] = [['apple', 'a'], ['pear', 'b'], ['plum', 'c'], ['fig', 'd'], ['kiwi', 'e'], ['lime', 'f'], ['date', 'g'], ['pea', 'h']]
+  const lists = excel ? [1.1, 2.2, 3.3, 4.4] : [1, 2, 3, 4]
+  const spelled = excel ? excelRows : (xml: string) => xml
+  return book({
     styles: STYLES,
     sheets: [
       {
         name: SHEETS[0],
-        rows: rows([
-          ['Item', 'Qty', 'Price', 'Total', 'Note', 'Flag'],
-          ['apple', 3, 1.5, { f: 'B2*C2', v: 4.5 }, 'a', 1],
-          ['pear', 2, 2.25, { f: 'B3*C3', v: 4.5 }, 'b', 2],
-          ['plum', 7, 0.5, { f: 'B4*C4', v: 3.5 }, 'c', 3],
-          ['fig', 1, 9, { f: 'B5*C5', v: 9 }, 'd', 1],
-          ['kiwi', 5, 1, { f: 'B6*C6', v: 5 }, 'e', 2],
-          ['lime', 4, 0.75, { f: 'B7*C7', v: 3 }, 'f', 3],
-          ['date', 9, 2, { f: 'B8*C8', v: 18 }, 'g', 1],
-          ['pea', 6, 0.25, { f: 'B9*C9', v: 1.5 }, 'h', 2],
-        ]),
+        rows: spelled(
+          rows([
+            ['Item', 'Qty', 'Price', 'Total', 'Note', 'Flag'],
+            ...items.map(([name, note], i): (string | number | { f: string; v: number })[] => {
+              const r = i + 2
+              const row: (string | number | { f: string; v: number })[] = [name, qty[i], price[i], { f: `B${r}*C${r}`, v: qty[i] * price[i] }, note, (i % 3) + 1]
+              if (!excel) return row
+              const flag = (k: number) => (k % 3) + 1
+              // (the flag of the row or of the next one above 1: the price, else a tenth of the quantity)
+              const either = flag(i) > 1 || (i + 1 < items.length && flag(i + 1) > 1)
+              return [
+                ...row,
+                { f: `MIN(B${r},C${r})`, v: Math.min(qty[i], price[i]) },
+                { f: `MAX(B${r}:C${r})*1.1`, v: Math.max(qty[i], price[i]) * 1.1 },
+                { f: `IF(OR(F${r}>1,F${r + 1}>1),C${r},B${r}/10)`, v: either ? price[i] : qty[i] / 10 },
+                // (how many numbers a column holds: one typed over with a text and one typed in an empty cell cancel out)
+                { f: `IF(COUNT(${'BCF'[i % 3]}$2:${'BCF'[i % 3]}$12)>=8,1.1,2.2)`, v: 1.1 },
+                { f: `IF(COUNTA(${'AE'[i % 2]}$2:${'AE'[i % 2]}$12)>=8,3.3,4.4)`, v: 3.3 },
+              ]
+            }),
+          ]),
+        ),
       },
-      { name: SHEETS[1], rows: rows([['x', 1, 'p'], ['y', 2, 'q'], ['z', 3, 'r'], ['w', 4, 's']]) },
+      { name: SHEETS[1], rows: spelled(rows([['x', lists[0], 'p'], ['y', lists[1], 'q'], ['z', lists[2], 'r'], ['w', lists[3], 's']])) },
     ],
   })
+}
 
 const cellName = (r: number, c: number) => String.fromCharCode(65 + c) + (r + 1)
 const quote = (n: string) => `'${n.replace(/'/g, "''")}'`
@@ -940,6 +978,12 @@ export interface FuzzOptions {
   snapshots?: boolean
   /** replicas save now and then along the way (drawn from a stream of their own, as the snapshots are) */
   saves?: boolean
+  /**
+   * Another file of the driver's to start from. XLSX `excel`: the workbook with its numbers written as Excel writes
+   * them, which is not how this engine does: what one replica writes again and another leaves as the file has it
+   * shows in the bytes.
+   */
+  base?: string
 }
 
 export interface Failure {
@@ -961,6 +1005,8 @@ export interface Failure {
   hubLog: string[]
   /** the known-bug families that were on */
   known: KnownBug[]
+  /** the file the run started from, when it is not the driver's usual one (`FuzzOptions.base`) */
+  base?: string
 }
 
 const tick = () => new Promise<void>((r) => setImmediate(r))
@@ -1266,11 +1312,11 @@ function captureErrors(ctx: Ctx): () => void {
   }
 }
 
-async function setup(format: Format, nClients: number, known: ReadonlySet<KnownBug>, seed: number) {
+async function setup(format: Format, nClients: number, known: ReadonlySet<KnownBug>, seed: number, variant?: string) {
   const d = drivers[format]
   if (!d) throw new Error(`no fuzz driver for ${format} (import its module)`)
   const hub = new CollabHub()
-  const base = await d.base()
+  const base = await d.base(variant)
   const g = mkState(known, nClients, seed)
   const ctx: Ctx = { format, hub, base, reps: [], notes: [], errors: [], data: { sent: g.sentinels } }
   for (let i = 0; i < nClients; i++) ctx.reps.push(await openReplica(d, i, base, hub, ROOM))
@@ -1288,11 +1334,11 @@ function teardown(ctx: Ctx) {
 
 const knownSet = (k: FuzzOptions['known']): Set<KnownBug> => new Set(k === true ? (Object.keys(KNOWN_BROKEN) as KnownBug[]) : k || [])
 
-function finish(seed: number, format: Format, nClients: number, checked: Checked[], trace: string[], events: Ev[], known: ReadonlySet<KnownBug> = new Set(), hub?: CollabHub): Failure | null {
+function finish(seed: number, format: Format, nClients: number, checked: Checked[], trace: string[], events: Ev[], known: ReadonlySet<KnownBug> = new Set(), hub?: CollabHub, base?: string): Failure | null {
   if (!checked.length) return null
   const [first, ...rest] = checked
   const hubLog = (hub?.rooms.get(ROOM)?.log ?? []).map((b) => `#${b.seq} site ${b.site} base ${b.base}: ${JSON.stringify(b.ops).slice(0, 400)}`)
-  return { seed, format, ...first, also: rest.map((r) => `${r.kind}: ${r.message}`), trace, events, clients: nClients, known: [...known], hubLog }
+  return { seed, format, ...first, also: rest.map((r) => `${r.kind}: ${r.message}`), trace, events, clients: nClients, known: [...known], hubLog, ...(base ? { base } : {}) }
 }
 
 /** runs one seed: generates the events, executes them, drains, checks the invariants */
@@ -1301,7 +1347,7 @@ export async function runSeed(format: Format, seed: number, opts: FuzzOptions = 
   const sched = new Rng(seed * 7919 + 1)
   const nClients = opts.clients ?? 2 + (seed % 3 === 2 ? 1 : 0)
   const ops = opts.ops ?? 30
-  const { d, base, ctx, g } = await setup(format, nClients, known, seed)
+  const { d, base, ctx, g } = await setup(format, nClients, known, seed, opts.base)
   const restore = captureErrors(ctx)
   const events: Ev[] = []
   const trace: string[] = []
@@ -1366,11 +1412,11 @@ export async function runSeed(format: Format, seed: number, opts: FuzzOptions = 
     if (!drained) checked.push({ kind: 'stuck', message: 'no quiescence: ' + ctx.reps.map((r) => `u${r.who}:${r.collab.status} rev ${r.collab.session.rev} pending ${r.collab.pending}`).join(', ') + ` hub seq ${ctx.hub.rooms.get(ROOM)?.seq}` })
     checked.push(...(await check(ctx, d, base, g, !drained)))
     opts.onTrace?.(trace)
-    const f = finish(seed, format, nClients, checked, trace, events, known, ctx.hub)
+    const f = finish(seed, format, nClients, checked, trace, events, known, ctx.hub, opts.base)
     if (f && ctx.errors.length) f.also.push(...ctx.errors.slice(0, 3).map((e) => `console.error: ${e}`))
     return f
   } catch (e) {
-    return { seed, format, kind: 'crash', message: (e as Error).stack ?? String(e), also: [], trace, events, clients: nClients, known: [...known], hubLog: [] }
+    return { seed, format, kind: 'crash', message: (e as Error).stack ?? String(e), also: [], trace, events, clients: nClients, known: [...known], hubLog: [], ...(opts.base ? { base: opts.base } : {}) }
   } finally {
     restore()
     teardown(ctx)
@@ -1378,8 +1424,8 @@ export async function runSeed(format: Format, seed: number, opts: FuzzOptions = 
 }
 
 /** runs a recorded list of events (what `shrink` calls), then drains and checks */
-export async function runTrace(format: Format, events: Ev[], nClients: number, seed = 0, onTrace?: (trace: string[]) => void, known: ReadonlySet<KnownBug> = new Set()): Promise<Failure | null> {
-  const { d, base, ctx, g } = await setup(format, nClients, known, seed)
+export async function runTrace(format: Format, events: Ev[], nClients: number, seed = 0, onTrace?: (trace: string[]) => void, known: ReadonlySet<KnownBug> = new Set(), variant?: string): Promise<Failure | null> {
+  const { d, base, ctx, g } = await setup(format, nClients, known, seed, variant)
   const restore = captureErrors(ctx)
   const trace: string[] = []
   try {
@@ -1396,9 +1442,9 @@ export async function runTrace(format: Format, events: Ev[], nClients: number, s
     if (!drained) checked.push({ kind: 'stuck', message: 'no quiescence' })
     checked.push(...(await check(ctx, d, base, g, !drained)))
     onTrace?.(trace)
-    return finish(seed, format, nClients, checked, trace, events, known, ctx.hub)
+    return finish(seed, format, nClients, checked, trace, events, known, ctx.hub, variant)
   } catch (e) {
-    return { seed, format, kind: 'crash', message: (e as Error).stack ?? String(e), also: [], trace, events, clients: nClients, known: [...known], hubLog: [] }
+    return { seed, format, kind: 'crash', message: (e as Error).stack ?? String(e), also: [], trace, events, clients: nClients, known: [...known], hubLog: [], ...(variant ? { base: variant } : {}) }
   } finally {
     restore()
     teardown(ctx)
@@ -1441,7 +1487,7 @@ export async function shrink(f: Failure, budget = 120): Promise<Failure> {
   let runs = 0
   const still = async (evs: Ev[]) => {
     if (runs++ >= budget) return null
-    const r = await runTrace(f.format, evs, f.clients, f.seed, undefined, new Set(f.known))
+    const r = await runTrace(f.format, evs, f.clients, f.seed, undefined, new Set(f.known), f.base)
     return r && r.kind === f.kind ? r : null
   }
   let n = 2
@@ -1475,7 +1521,8 @@ export function formatFailure(f: Failure): string {
   lines.push(`  trace (${f.events.length} events):`, ...f.trace.map((l) => '    ' + l))
   if (process.env.FUZZ_HUBLOG && f.hubLog.length) lines.push('  hub log:', ...f.hubLog.map((l) => '    ' + l))
   const snaps = (f.events.some((e) => e.k === 'snap') ? 'FUZZ_SNAPS=1 ' : '') + (f.events.some((e) => e.k === 'save') ? 'FUZZ_SAVES=1 ' : '')
-  lines.push(f.format === 'docx' ? `  rerun: ${snaps}FUZZ_SEED=${f.seed} bun test test/collab-fuzz-docx.test.ts` : `  rerun: ${snaps}FUZZ_FORMAT=${f.format} FUZZ_SEED=${f.seed} bun test test/collab-fuzz-xlsx-pptx.test.ts`)
+  const base = f.base ? `FUZZ_BASE=${f.base} ` : ''
+  lines.push(f.format === 'docx' ? `  rerun: ${snaps}FUZZ_SEED=${f.seed} bun test test/collab-fuzz-docx.test.ts` : `  rerun: ${snaps}${base}FUZZ_FORMAT=${f.format} FUZZ_SEED=${f.seed} bun test test/collab-fuzz-xlsx-pptx.test.ts`)
   return lines.join('\n')
 }
 
