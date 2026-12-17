@@ -901,9 +901,12 @@ export class PptxPresentation {
   }
 
   async save(): Promise<Blob> {
+    // What a save adds (the comment parts, the slides' links to them) is written into a copy of the package: the
+    // presentation goes on as it was, and what it saves later is what a copy that never saved does.
+    const pkg = this.pkg.fork()
     // (also when a shape a thread was anchored to moved from under it: the file would give the thread back elsewhere)
-    if (this.comments.dirty || (await staleAnchors(this.pkg, this.comments, this.meta.slides))) await writePptxComments(this.pkg, this.mainPath, this.comments, this.meta.slides)
-    return this.pkg.save(PPTX_MIME)
+    if (this.comments.dirty || (await staleAnchors(pkg, this.comments, this.meta.slides))) await writePptxComments(pkg, this.mainPath, this.comments, this.meta.slides)
+    return pkg.save(PPTX_MIME)
   }
 }
 

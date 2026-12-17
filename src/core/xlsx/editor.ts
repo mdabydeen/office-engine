@@ -3,7 +3,7 @@
  * edited sheet is streamed through a rewriter that only touches edited rows.
  */
 import { officeHex } from '../color'
-import { relOfType } from '../opc'
+import { relOfType, type OpcPackage } from '../opc'
 import { checkedComment, type DocComment } from '../comments'
 import { writeXlsxComments } from './comments'
 import {
@@ -2628,7 +2628,7 @@ export class XlsxEditor {
         const sd = this.wb.sheetsData.get(op.index)
         if (sd?.loading && !sd.done) await sd.loading
         // (its dynamic array formulas name a record of the workbook's metadata: there before they are written)
-        if (sd?.dynamic.size) await this.linkDynamic(true)
+        if (sd?.dynamic.size) await this.linkDynamic(pkg, true)
         const source = sd && needsWrite(sd) ? await new Response(this.rewrite(src.path, sd)).text() : (this.newSheets.get(src.path) ?? (await pkg.text(src.path)))
         const taken = new Set(listed.map((e) => (getAttr(e, 'name') ?? '').toLowerCase()))
         let name = ''
@@ -2756,15 +2756,18 @@ export class XlsxEditor {
 
   // ---------------------------------------------------------------- save
 
-  /** the sheets whose filter a save named in the workbook part (see `filterNames`) */
-  private filterNamed = new Set<SheetData>()
-
+  /**
+   * The workbook as a file. What a save adds to the package (the sheets written again from the model, the workbook
+   * part's names and calculation flag, the comment parts, the record of dynamic arrays) goes into a copy of it: the
+   * workbook goes on as it was, and what it saves later is what a copy that never saved does (a save is the document,
+   * not the saves before it).
+   */
   async save(): Promise<Blob> {
     // rows still to come from an import are in the model before the sheets are written
     await this.wb.loadPending()
-    const pkg = this.wb.pkg
+    const pkg = this.wb.pkg.fork()
     let any = false
-    await this.linkDynamic()
+    await this.linkDynamic(pkg)
     for (const [index, d] of this.wb.sheetsData) {
       if (d.maxRow >= MAX_ROWS) {
         throw new Error(
@@ -2776,18 +2779,14 @@ export class XlsxEditor {
       const info = this.wb.sheets[index]
       pkg.setPart(info.path, () => this.rewrite(info.path, d))
     }
-    // (also when a save before this one named a filter that is no longer what the sheet has: an edit that was taken
-    // back since, with the marks that would have the sheet written again)
-    if (any || this.filterNamed.size) {
+    if (any) {
       // stale cached values / calc chain: let Excel recalculate on open
       const wbNodes = parseRaw(await pkg.text(this.wb.mainPath))
       const root = rootEl(wbNodes)!
       const P = prefixOf(root.q)
-      if (any) {
-        const calc = clone(kidOf(root, 'calcPr') ?? el(P + 'calcPr'))
-        setAttr(calc, 'fullCalcOnLoad', '1')
-        setOrdered(root, calc, 'calcPr', WB_ORDER)
-      }
+      const calc = clone(kidOf(root, 'calcPr') ?? el(P + 'calcPr'))
+      setAttr(calc, 'fullCalcOnLoad', '1')
+      setOrdered(root, calc, 'calcPr', WB_ORDER)
       this.filterNames(root, P)
       pkg.setPart(this.wb.mainPath, serialize(wbNodes))
     }
@@ -2800,7 +2799,7 @@ export class XlsxEditor {
     }
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
-    await this.linkStyles()
+    await this.linkStyles(pkg)
     return pkg.save(XLSX_MIME)
   }
 
@@ -2812,9 +2811,7 @@ export class XlsxEditor {
     // (`localSheetId` counts the sheets the workbook lists, chart sheets too)
     const listed = kidsOf(kidOf(root, 'sheets'), 'sheet').map((s) => (getAttr(s, 'name') ?? '').toLowerCase())
     for (const [index, d] of this.wb.sheetsData) {
-      // (a sheet whose name a save before this one wrote: it is what the sheet's filter is now, at every save)
-      if (!d.dirtyFilter && !this.filterNamed.has(d)) continue
-      this.filterNamed.add(d)
+      if (!d.dirtyFilter) continue
       const local = String(listed.indexOf(this.wb.sheets[index].name.toLowerCase()))
       let dn = kidOf(root, 'definedNames')
       const own = kidsOf(dn, 'definedName').find((n) => getAttr(n, 'name') === '_xlnm._FilterDatabase' && getAttr(n, 'localSheetId') === local)
@@ -2850,14 +2847,14 @@ export class XlsxEditor {
    * which their cells name (`cm`): the part gets that record (and is made, when the workbook has none) before the
    * sheets are written.
    */
-  private async linkDynamic(now = false): Promise<void> {
+  private async linkDynamic(pkg: OpcPackage, now = false): Promise<void> {
     const wb = this.wb
-    if (wb.dynamicRecord || (!now && ![...wb.sheetsData.values()].some((d) => d.dynamic.size && needsWrite(d)))) return
+    if (!now && ![...wb.sheetsData.values()].some((d) => d.dynamic.size && needsWrite(d))) return
+    // (the record the file has, or one made in the workbook's own package: when a sheet was copied)
     if (wb.dynamicCm.size) {
       wb.dynamicRecord = Math.min(...wb.dynamicCm)
       return
     }
-    const pkg = wb.pkg
     const TYPE = 'XLDAPR'
     const XDA = 'http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray'
     const type = `<metadataType name="${TYPE}" minSupportedVersion="120000" copy="1" pasteAll="1" pasteValues="1" merge="1" splitFirst="1" rowColShift="1" clearFormats="1" clearComments="1" assign="1" coerce="1" cellMeta="1"/>`
@@ -2902,7 +2899,8 @@ export class XlsxEditor {
       await pkg.setContentType(path, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheetMetadata+xml')
       wb.dynamicRecord = 1
     }
-    wb.dynamicCm.add(wb.dynamicRecord)
+    // (made for one save, in its copy of the package: the next save makes it again, the same)
+    if (pkg === wb.pkg) wb.dynamicCm.add(wb.dynamicRecord)
   }
 
   /**
@@ -2910,8 +2908,7 @@ export class XlsxEditor {
    * (relationship + content type), or nothing that opens the saved file finds its formatting. Also links the part a
    * version before 0.14.2 left unnamed.
    */
-  private async linkStyles(): Promise<void> {
-    const pkg = this.wb.pkg
+  private async linkStyles(pkg: OpcPackage): Promise<void> {
     if (relOfType(await pkg.rels(this.wb.mainPath), 'styles')) return
     const path = this.stylesPath ?? DEFAULT_STYLES_PART
     if (!pkg.has(path)) return
