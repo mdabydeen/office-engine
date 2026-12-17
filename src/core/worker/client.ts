@@ -3,6 +3,7 @@ import { pictureUrl } from '../svgfile'
 import type { DocSource } from '../source'
 import type { Events, Evt, FileKind, Methods, OpenParams, OpenResult, Req, Res } from './protocol'
 import { Engine } from './engine'
+import { defaultWorker } from '#default-worker'
 
 export interface OpenOptions extends OpenParams {
   /** Custom worker factory (e.g. for strict CSP setups). Pass `false` to run on the main thread. */
@@ -30,7 +31,8 @@ function wholeAddress(src: string): string {
   }
 }
 
-let defaultWorkerFactory: (() => Worker) | undefined
+// The bundled worker in a browser build, none elsewhere (see `default-worker.ts`).
+let defaultWorkerFactory: (() => Worker) | undefined = defaultWorker
 
 /** Registers the worker factory used when none is passed to `DocumentClient.open`. */
 export function setDefaultWorker(factory: () => Worker) {
