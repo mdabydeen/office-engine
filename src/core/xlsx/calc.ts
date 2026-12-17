@@ -581,7 +581,7 @@ export class Calc {
         }
       }
     }
-    if (store(d, key, blocked ? new FormulaError('#SPILL!') : data[0][0]) && this.track) d.revalued.add(key)
+    this.noted(d, key, store(d, key, blocked ? new FormulaError('#SPILL!') : data[0][0]))
     this.touched(sheet, c0)
     if (next) {
       // (the sheet reaches as far as the cells filled: a whole column read, the rows shown and saved)
@@ -594,9 +594,9 @@ export class Calc {
           if (k === key) continue
           this.filledBy.set(idOf(sheet, k), id)
           if (store(d, k, data[r - r0][c - c0])) {
-            if (this.track) d.revalued.add(k)
+            this.noted(d, k, true)
             this.spilt.push({ sheet, key: k })
-          }
+          } else this.noted(d, k, false)
         }
       }
     }
@@ -707,6 +707,16 @@ export class Calc {
       }
     }
     return circular
+  }
+
+  /**
+   * A cell was computed: noted as changed when its value is another (`SheetData.revalued`: it is written again when
+   * the workbook is saved), and told to the save marks when it is the same (see `MarkTracker.seen`).
+   */
+  private noted(d: SheetData, key: number, changed: boolean) {
+    if (!this.track) return
+    if (changed) d.revalued.add(key)
+    else d.log?.seen(d.revalued, key)
   }
 
   /** see `CellProvider.block`: kept from the second time a block is asked for, while nothing is stored in its columns */
@@ -881,7 +891,7 @@ export class Calc {
     }
     // a dynamic array formula gives the cells next to it their values, as many as it has
     if (dynamic) return this.spill(sheet, d, key, filled ?? [[v]])
-    if (store(d, key, v) && this.track) d.revalued.add(key)
+    this.noted(d, key, store(d, key, v))
     this.touched(sheet, key % MAX_COL)
     // an array formula gives each cell it fills its value
     if (rg && filled) {
@@ -889,7 +899,7 @@ export class Calc {
       for (let r = rg.r0; r <= rg.r1; r++) {
         for (let c = rg.c0; c <= rg.c1; c++) {
           const k = r * MAX_COL + c
-          if (k !== key && !d.formulas.has(k) && store(d, k, filled[r - rg.r0][c - rg.c0]) && this.track) d.revalued.add(k)
+          if (k !== key && !d.formulas.has(k)) this.noted(d, k, store(d, k, filled[r - rg.r0][c - rg.c0]))
         }
       }
     }

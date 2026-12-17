@@ -17,7 +17,7 @@
  * the events, deliveries and connection drops included) and the first differing part.
  */
 import { describe, expect, test } from 'bun:test'
-import { firstDiff, formatFailure, formats, parseKnown, replayDoc, runSeed, shrink, type Ev, type Format } from './collab-fuzz-lib'
+import { firstDiff, formatFailure, formats, parseKnown, replayDoc, runSeed, runTrace, shrink, type Ev, type Format } from './collab-fuzz-lib'
 
 const env = (k: string) => process.env[k]
 const known = parseKnown(env('FUZZ_KNOWN'))
@@ -34,11 +34,11 @@ const nJoined = Number(env('FUZZ_JOINED') ?? 40)
  * Seeds that failed with snapshots and saves before what they found was fixed. XLSX: an operation taken back that the
  * newcomer held no record of (59, 68, 124), comments the file gave back otherwise than the room held them (1, 112, 164,
  * 178, 305), lists and rows written by what the opened file had (31, 91, 116, 346, 824), a filter named by a save
- * and taken back since (93). PPTX: a text edited again by reference to runs the newcomer's file no longer had (8, 18,
+ * and taken back since (93), a formula written with the value the file cached (7356: see the scenario below). PPTX: a text edited again by reference to runs the newcomer's file no longer had (8, 18,
  * 28), an operation taken back (31), comments (17, 24), a shape inserted on a slide left without one (48), lists (1,
  * 2, 12).
  */
-const JOINED: Record<string, number[]> = { xlsx: [1, 31, 59, 68, 91, 93, 112, 116, 124, 164, 178, 305, 346, 824], pptx: [1, 2, 8, 12, 17, 18, 24, 28, 31, 48] }
+const JOINED: Record<string, number[]> = { xlsx: [1, 31, 59, 68, 91, 93, 112, 116, 124, 164, 178, 305, 346, 824, 7356], pptx: [1, 2, 8, 12, 17, 18, 24, 28, 31, 48] }
 
 describe('collab fuzz xlsx/pptx', () => {
   for (const format of formats) {
@@ -82,5 +82,25 @@ describe('collab fuzz xlsx/pptx', () => {
     const expected = await replayDoc('xlsx', [del, ...sync], 1)
     const df = firstDiff(expected.doc, got.doc)
     expect(df ? `${df.part}: ${df.diff}` : null).toBeNull()
+  })
+  // A formula computed again to the value it has, by a collaborator's edit, while an edit of one's own is pending: the
+  // pending edit set the formula's save mark, and takes it along when it is rolled back (rows deleted on another sheet
+  // force the rebase). The formula was then saved with the value the file had cached for it.
+  test.skipIf(!!only && only !== 'xlsx')('xlsx scenario: a formula a pending edit and a collaborator\'s edit both change is saved with its value on every replica', async () => {
+    const act = (who: number, a: Record<string, unknown>): Ev => ({ k: 'act', who, a: { fam: 'x', ...a } })
+    const up = (who: number): Ev => ({ k: 'deliver', who, dir: 'up' })
+    const down = (who: number): Ev => ({ k: 'deliver', who, dir: 'down' })
+    const events: Ev[] = [
+      // D9 is =B9*C9: both of its cells get a text, by two people at once
+      act(1, { fam: 'cell', sheet: 0, r: 8, c: 2, input: 'z' }),
+      act(0, { fam: 'cell', sheet: 0, r: 8, c: 1, input: 'green' }),
+      up(1),
+      down(0),
+      act(2, { fam: 'delRows', sheet: 1, at: 6, n: 2 }),
+      up(2),
+      down(0),
+    ]
+    const f = await runTrace('xlsx', events, 3)
+    expect(f ? formatFailure(f) : null).toBeNull()
   })
 })
