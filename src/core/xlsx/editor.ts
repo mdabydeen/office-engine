@@ -2938,7 +2938,7 @@ export class XlsxEditor {
     const rowCols = new Map<number, Set<number>>()
     for (const r of d.dirtyRows) if (!rowCols.has(r)) rowCols.set(r, new Set())
     for (const r of d.rewrite) if (!rowCols.has(r)) rowCols.set(r, new Set())
-    // the cells edited, those whose shared formula lost its first cell, and those a formula gave another value
+    // the cells edited, those whose shared formula lost its first cell, and those whose formula was computed again
     for (const key of [...d.edited, ...fix.keys(), ...d.revalued]) {
       const r = Math.floor(key / MAX_COL)
       let s = rowCols.get(r)

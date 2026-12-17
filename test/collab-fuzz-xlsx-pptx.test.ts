@@ -12,6 +12,8 @@
  *                                                               join from them
  *   FUZZ_SAVES=1                                                replicas save now and then along the way
  *   FUZZ_JOINED=40                                              seeds of the run with both (the second test; 0: none)
+ *   FUZZ_BASE=excel                                             XLSX: the runs start from the workbook with its numbers
+ *                                                               written as Excel writes them (the third test does)
  *
  * (DOCX: test/collab-fuzz-docx.test.ts on the same harness, and the timer-driven test/collab-docx.test.ts.) A failure prints the seed, the minimal action trace (delta debugging over
  * the events, deliveries and connection drops included) and the first differing part.
@@ -29,6 +31,7 @@ const only = env('FUZZ_FORMAT') as Format | undefined
 const snapshots = env('FUZZ_SNAPS') === '1'
 const saves = env('FUZZ_SAVES') === '1'
 const nJoined = Number(env('FUZZ_JOINED') ?? 40)
+const base = env('FUZZ_BASE')
 
 /**
  * Seeds that failed with snapshots and saves before what they found was fixed. XLSX: an operation taken back that the
@@ -40,14 +43,25 @@ const nJoined = Number(env('FUZZ_JOINED') ?? 40)
  */
 const JOINED: Record<string, number[]> = { xlsx: [1, 31, 59, 68, 91, 93, 112, 116, 124, 164, 178, 305, 346, 824, 7356], pptx: [1, 2, 8, 12, 17, 18, 24, 28, 31, 48] }
 
+/**
+ * Seeds that failed on the workbook that spells its numbers as Excel does (`FUZZ_BASE=excel`), without snapshots: two
+ * edits made at once, a number typed over with a text and a number typed in an empty cell of the same column. A formula
+ * that counts the numbers of the column got another value and its own again in the copy that applied the first edit
+ * before the second, and kept its value in the others: written again there (`1.1`), left as the file has it here
+ * (`1.1000000000000001`).
+ */
+const EXCEL = [752, 2525, 3488]
+
 describe('collab fuzz xlsx/pptx', () => {
   for (const format of formats) {
     if (only && only !== format) continue
+    // (another file to start from is the XLSX driver's)
+    const variant = format === 'xlsx' && base ? { base } : {}
     const seeds = one !== undefined ? [one] : Array.from({ length: nSeeds }, (_, i) => first + i)
     test(`${format}: ${seeds.length} seeds converge, replay and lose nothing (known bugs ${known ? JSON.stringify(known) : 'off'})`, async () => {
       const failures: string[] = []
       for (const seed of seeds) {
-        const f = await runSeed(format, seed, { ops, known, verbose: one !== undefined, snapshots, saves })
+        const f = await runSeed(format, seed, { ops, known, verbose: one !== undefined, snapshots, saves, ...variant })
         if (f) failures.push(formatFailure(env('FUZZ_NOSHRINK') ? f : await shrink(f)))
       }
       if (failures.length) console.log(`${failures.length} of ${seeds.length} seeds failed\n\n` + failures.slice(0, 8).join('\n\n'))
@@ -58,7 +72,7 @@ describe('collab fuzz xlsx/pptx', () => {
     // saved then, and holds what the others hold) and replicas that save along the way (what a copy saves later is what
     // one that never saved does). Seeds of a range of their own: a failure found here is rerun with FUZZ_SNAPS=1
     // FUZZ_SAVES=1 FUZZ_SEED=….
-    const joined = one !== undefined || snapshots || saves ? [] : [...new Set([...JOINED[format], ...Array.from({ length: nJoined }, (_, i) => first + i)])]
+    const joined = one !== undefined || snapshots || saves || base ? [] : [...new Set([...JOINED[format], ...Array.from({ length: nJoined }, (_, i) => first + i)])]
     test.skipIf(!joined.length)(`${format}: ${joined.length} seeds with server snapshots and saves along the way`, async () => {
       const failures: string[] = []
       for (const seed of joined) {
@@ -66,6 +80,21 @@ describe('collab fuzz xlsx/pptx', () => {
         if (f) failures.push(formatFailure(env('FUZZ_NOSHRINK') ? f : await shrink(f)))
       }
       if (failures.length) console.log(`${failures.length} of ${joined.length} seeds failed\n\n` + failures.slice(0, 8).join('\n\n'))
+      expect(failures.length).toBe(0)
+    }, 600_000)
+
+    // XLSX, from a workbook as Excel saves one: its numbers are not spelled as this engine spells them, so a cell one
+    // replica writes again and another leaves as the file has it differs in the bytes, where the usual file (written by
+    // this engine's own rules) hides it. The seeds that once failed as they did (plain), then a range with snapshots
+    // and saves.
+    const excel = format !== 'xlsx' || one !== undefined || snapshots || saves || base ? [] : [...EXCEL.map((seed) => ({ seed, plain: true })), ...Array.from({ length: nJoined }, (_, i) => ({ seed: first + i, plain: false }))]
+    test.skipIf(!excel.length)(`${format}: ${excel.length} seeds on a workbook that spells its numbers as Excel does`, async () => {
+      const failures: string[] = []
+      for (const { seed, plain } of excel) {
+        const f = await runSeed(format, seed, { ops, known, snapshots: !plain, saves: !plain, base: 'excel' })
+        if (f) failures.push(formatFailure(env('FUZZ_NOSHRINK') ? f : await shrink(f)))
+      }
+      if (failures.length) console.log(`${failures.length} of ${excel.length} seeds failed\n\n` + failures.slice(0, 8).join('\n\n'))
       expect(failures.length).toBe(0)
     }, 600_000)
   }

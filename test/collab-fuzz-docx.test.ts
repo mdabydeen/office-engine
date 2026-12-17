@@ -9,6 +9,8 @@
  *   FUZZ_HUBLOG=1                                                         the hub's log in a report
  *   FUZZ_SNAPS=1                                                          only the runs in which the server takes
  *                                                                         snapshots and new replicas join from them
+ *   FUZZ_SAVES=1                                                          replicas save along the way in the first
+ *                                                                         runs too (those with snapshots always do)
  *
  * The editor groups typing into one undo step by the time between keys: the clock is the run's own (it advances one
  * millisecond each time it is read), so a run does not depend on how fast the machine is.
@@ -23,6 +25,7 @@ const nSeeds = Number(env('FUZZ_SEEDS') ?? 40)
 const first = Number(env('FUZZ_FROM') ?? 1)
 const ops = Number(env('FUZZ_OPS') ?? 30)
 const snapsOnly = env('FUZZ_SNAPS') === '1'
+const saves = env('FUZZ_SAVES') === '1'
 
 /**
  * Seeds that failed once, run every time besides the range (each shrank to a few events):
@@ -83,7 +86,7 @@ describe('collab fuzz docx', () => {
   test.skipIf(snapsOnly)(`${seeds.length} seeds converge, show the same, replay, compact and lose nothing`, async () => {
     const failures: string[] = []
     for (const [seed, n] of seeds) {
-      const f = await runSeed('docx', seed, { ops: n, verbose: one !== undefined })
+      const f = await runSeed('docx', seed, { ops: n, verbose: one !== undefined, saves })
       if (f) failures.push(formatFailure(env('FUZZ_NOSHRINK') ? f : await shrink(f)))
     }
     if (failures.length) console.log(`${failures.length} of ${seeds.length} seeds failed\n\n` + failures.slice(0, 6).join('\n\n'))
@@ -91,13 +94,15 @@ describe('collab fuzz docx', () => {
   }, 900_000)
 
   // the server takes snapshots as it goes (the upload and the operations that bring it there), and new replicas join
-  // from them while the others go on, offline ones included (their batches based before the snapshot)
+  // from them while the others go on, offline ones included (their batches based before the snapshot). Replicas save
+  // along the way: the fingerprint of a document is the file a save would write, so a save that left anything behind
+  // would show as a copy out of step.
   const snapRange = Array.from({ length: snapsOnly ? nSeeds : 20 }, (_, i) => first + i)
   const withSnaps: [number, number][] = one !== undefined ? [[one, ops]] : [...SNAP_REGRESSIONS.filter(([s]) => !snapRange.includes(s)), ...snapRange.map((s): [number, number] => [s, ops])]
-  test(`${withSnaps.length} seeds with server snapshots and replicas that join from them`, async () => {
+  test(`${withSnaps.length} seeds with server snapshots, replicas that join from them and saves along the way`, async () => {
     const failures: string[] = []
     for (const [seed, n] of withSnaps) {
-      const f = await runSeed('docx', seed, { ops: n, verbose: one !== undefined, snapshots: true })
+      const f = await runSeed('docx', seed, { ops: n, verbose: one !== undefined, snapshots: true, saves: true })
       if (f) failures.push(formatFailure(env('FUZZ_NOSHRINK') ? f : await shrink(f)))
     }
     if (failures.length) console.log(`${failures.length} of ${withSnaps.length} seeds failed\n\n` + failures.slice(0, 6).join('\n\n'))

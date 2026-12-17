@@ -128,7 +128,7 @@ export class Calc {
   private clock = 0
   private stored = new Map<number, number>()
   private indexed = false
-  /** whether the cells computed now are noted as changed (`SheetData.revalued`): not those computed when a file is read */
+  /** whether the cells computed now are noted to be written again (`SheetData.revalued`): not those computed when a file is read */
   private track = true
   private depth = 0
   /**
@@ -581,7 +581,8 @@ export class Calc {
         }
       }
     }
-    this.noted(d, key, store(d, key, blocked ? new FormulaError('#SPILL!') : data[0][0]))
+    store(d, key, blocked ? new FormulaError('#SPILL!') : data[0][0])
+    this.noted(d, key)
     this.touched(sheet, c0)
     if (next) {
       // (the sheet reaches as far as the cells filled: a whole column read, the rows shown and saved)
@@ -593,10 +594,8 @@ export class Calc {
           const k = r * MAX_COL + c
           if (k === key) continue
           this.filledBy.set(idOf(sheet, k), id)
-          if (store(d, k, data[r - r0][c - c0])) {
-            this.noted(d, k, true)
-            this.spilt.push({ sheet, key: k })
-          } else this.noted(d, k, false)
+          if (store(d, k, data[r - r0][c - c0])) this.spilt.push({ sheet, key: k })
+          this.noted(d, k)
         }
       }
     }
@@ -710,13 +709,17 @@ export class Calc {
   }
 
   /**
-   * A cell was computed: noted as changed when its value is another (`SheetData.revalued`: it is written again when
-   * the workbook is saved), and told to the save marks when it is the same (see `MarkTracker.seen`).
+   * A cell was computed: it is written again when the workbook is saved (`SheetData.revalued`), whether its value is
+   * another or the one it had. Which cells an edit has computed again is the cells that read what it changed, whatever
+   * else was edited before it; which of them got another value is not: of two edits made at once to two cells one
+   * formula reads (`MIN(B1,C1)`), the copy that applied one first may see the value change and change back where the
+   * other sees it stay. Marked by its value, the cell was then written again by one copy (in this engine's spelling of
+   * the number) and left as the file has it by the other (in Excel's: 17 digits), the same value in other bytes. So is
+   * it for a pending edit that is rolled back: a collaborator's edit applied on top of it computed the cell too, and
+   * the mark is its own.
    */
-  private noted(d: SheetData, key: number, changed: boolean) {
-    if (!this.track) return
-    if (changed) d.revalued.add(key)
-    else d.log?.seen(d.revalued, key)
+  private noted(d: SheetData, key: number) {
+    if (this.track) d.revalued.add(key)
   }
 
   /** see `CellProvider.block`: kept from the second time a block is asked for, while nothing is stored in its columns */
@@ -891,7 +894,8 @@ export class Calc {
     }
     // a dynamic array formula gives the cells next to it their values, as many as it has
     if (dynamic) return this.spill(sheet, d, key, filled ?? [[v]])
-    this.noted(d, key, store(d, key, v))
+    store(d, key, v)
+    this.noted(d, key)
     this.touched(sheet, key % MAX_COL)
     // an array formula gives each cell it fills its value
     if (rg && filled) {
@@ -899,7 +903,9 @@ export class Calc {
       for (let r = rg.r0; r <= rg.r1; r++) {
         for (let c = rg.c0; c <= rg.c1; c++) {
           const k = r * MAX_COL + c
-          if (k !== key && !d.formulas.has(k)) this.noted(d, k, store(d, k, filled[r - rg.r0][c - rg.c0]))
+          if (k === key || d.formulas.has(k)) continue
+          store(d, k, filled[r - rg.r0][c - rg.c0])
+          this.noted(d, k)
         }
       }
     }
@@ -1032,8 +1038,8 @@ export class Calc {
   }
 
   /**
-   * Evaluates the given formula cells and everything that depends on the changed cells. `track`: the cells whose
-   * value changes are noted for the next save (not when the values are those a file left out).
+   * Evaluates the given formula cells and everything that depends on the changed cells. `track`: the cells computed
+   * are noted for the next save (not when the values are those a file left out).
    */
   recalc(changed: { sheet: number; key: number }[], formulas: { sheet: number; key: number }[] = [], track = true, volatile = false): Set<number> {
     this.index()

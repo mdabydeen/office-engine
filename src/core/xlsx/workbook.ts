@@ -200,7 +200,10 @@ export class SheetData implements MarkHolder {
   set formulaChanged(v: boolean) {
     this.marks.set(F.formulaChanged, v)
   }
-  /** formula cells computed anew since the sheet was read: the value the file holds for them is stale */
+  /**
+   * formula cells computed anew since the sheet was read (whether or not their value is another: see `Calc.noted`):
+   * their value is written from the model when the workbook is saved
+   */
   revalued = new MarkSet(this)
   /** the cells of the shared formulas have their own text in `formulas` (`expandShared`) */
   sharedExpanded = false

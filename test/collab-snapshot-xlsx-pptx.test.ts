@@ -299,6 +299,34 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     expect(xml).not.toContain('<filters')
   })
 
+  test('two edits made at once to two cells one formula reads: every copy writes the formula the same, one that joins later too', async () => {
+    const hub = new CollabHub()
+    // As Excel saves it: a third with 17 digits. D1 is the smaller of B1 and C1; D2 reads nothing that is edited.
+    const cells =
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>x</t></is></c><c r="B1"><v>0.33333333333333331</v></c><c r="C1"><v>5</v></c><c r="D1"><f>MIN(B1,C1)</f><v>0.33333333333333331</v></c></row>' +
+      '<row r="2"><c r="B2"><v>0.10000000000000001</v></c><c r="D2"><f>B2+1</f><v>1.1000000000000001</v></c></row>'
+    const file = await book({ sheets: [{ name: 'S', rows: cells }] })
+    const a = await join('xlsx', hub, 'Ann', file)
+    const b = await join('xlsx', hub, 'Bob', file)
+    // Ann's makes D1 five, Bob's alone leaves it a third, and so do the two together: in Ann's copy the value changes
+    // and changes back, in Bob's it never does
+    await Promise.all([a.client.call('xlsx.set', 0, [{ r: 0, c: 1, input: '10' }]), b.client.call('xlsx.set', 0, [{ r: 0, c: 2, input: '0.3333333333333333' }])])
+    await settle([a, b])
+    // (neither had seen the other's)
+    expect(hub.rooms.get('r')!.log.map((x) => x.base)).toEqual([0, 0])
+    expect((await a.client.call('xlsx.cell', 0, 0, 3))?.value).toBe('0.3333333333333333')
+    await same([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await j.client.call('xlsx.set', 0, [{ r: 0, c: 0, input: 'y' }])
+    await settle([a, b, j])
+    await same([a, b, j])
+    // the formula that was computed again is written as this engine spells its value, the other stays as the file has it
+    const xml = (await parts(j))['xl/worksheets/sheet1.xml']
+    expect(xml).toContain('<c r="D1"><f>MIN(B1,C1)</f><v>0.3333333333333333</v></c>')
+    expect(xml).toContain('<c r="D2"><f>B2+1</f><v>1.1000000000000001</v></c>')
+  })
+
   test('a thread a sort moved does not come back onto a cell another thread took since', async () => {
     const { a, b } = await room()
     const sheet = a.client.info.xlsx!.sheets[1].path
