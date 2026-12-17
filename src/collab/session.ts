@@ -15,7 +15,7 @@
  * sequenced them.
  */
 import { cssColor } from '../core/color'
-import { PEER_COLORS, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
+import { OPS_REV, PEER_COLORS, type Batch, type Entry, type HubMsg, type PeerInfo, type UserInfo } from './protocol'
 import type { Transport } from './transport'
 
 export interface ApplyResult {
@@ -177,8 +177,8 @@ export class CollabSession<Op = unknown> {
         this.online = true
         transport.send(
           this.joined
-            ? { t: 'hello', room: opts.room, user: opts.user, have: this.rev, last: this.last(), site: this.site, key: this.key }
-            : { t: 'hello', room: opts.room, user: opts.user, base: opts.base || undefined, init: true },
+            ? { t: 'hello', room: opts.room, user: opts.user, have: this.rev, last: this.last(), site: this.site, key: this.key, rev: OPS_REV }
+            : { t: 'hello', room: opts.room, user: opts.user, base: opts.base || undefined, init: true, rev: OPS_REV },
         )
       } else if (s === 'closed') {
         this.online = false

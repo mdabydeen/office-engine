@@ -10,7 +10,7 @@
  * open its file and only replay the batches after it, while the hub drops older batches.
  */
 import { cssColor } from '../core/color'
-import { checkClientMsg, PEER_COLORS, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
+import { checkClientMsg, OPS_REV, PEER_COLORS, type Batch, type ClientMsg, type HubMsg, type PeerInfo, type Snapshot } from './protocol'
 
 export interface RoomState {
   id: string
@@ -28,7 +28,13 @@ export interface RoomState {
   /** batches older than this were dropped (after a snapshot) */
   start: number
   ids: Set<string>
-  peers: Map<number, { info: PeerInfo; send: (m: HubMsg) => void }>
+  /** `rev`: the revision the client speaks; `outdated`: tells it the room moved to a newer one, and takes it out */
+  peers: Map<number, { info: PeerInfo; send: (m: HubMsg) => void; rev: number; outdated: () => void }>
+  /**
+   * The revision of the room (`OPS_REV`): the highest among its batches, its snapshots and the clients that joined.
+   * Every copy speaks it: a client of a lower one is refused, and those connected when a newer one joins are told.
+   */
+  rev: number
   nextSite: number
   /** the key given with each site: a client that reconnects with its site and that key has the site again */
   keys: Map<number, string>
@@ -97,7 +103,19 @@ export interface HubOptions {
    * told: none can be trusted over another, and each reopens from the room's log.
    */
   arbiter?: (room: string, seq: number) => Promise<string | undefined> | string | undefined
+  /**
+   * The highest revision of operations (`OPS_REV`) a client may bring to a room: this build's by default. A client
+   * of a higher one is refused: a room moves to the revision of the newest client and takes the older copies out,
+   * which is not for any hello to ask (a number out of nowhere would empty the room), and a server that takes
+   * snapshots applies the operations with its own editor (`compact` refuses a history newer than it). Update the hub
+   * before the clients; a hub that only relays may set it higher.
+   */
+  maxRev?: number
 }
+
+const NEWER = 'This shared document needs a newer version of the editor'
+const MOVED = 'This shared document is now edited with a newer version of the editor: load the page again to go on'
+const OLDER = 'The server of this shared document runs an older version than this editor'
 
 export interface ConnectOptions {
   /** this connection reads: its ops are refused (presence is relayed). Who may write is the server's to say */
@@ -252,6 +270,7 @@ export class CollabHub {
     const r = this.rooms.get(id)
     if (!r || snap.seq > r.published || snap.seq < r.start) return false
     r.snaps.set(snap.seq, snap)
+    r.rev = Math.max(r.rev, snap.rev ?? 0)
     const seqs = [...r.snaps.keys()].sort((a, b) => a - b)
     const newest = seqs[seqs.length - 1]
     r.floor = Math.max(r.floor, mergeFloor(r.snaps.get(newest)!))
@@ -269,6 +288,7 @@ export class CollabHub {
   connect(send: (m: HubMsg) => void, conn: ConnectOptions = {}): HubConnection {
     let room: RoomState | undefined
     let site = 0
+    let rev = 0
     let closed = false
     /** messages received while the room loads */
     let queued: ClientMsg[] | null = null
@@ -277,6 +297,11 @@ export class CollabHub {
       for (const [s, p] of room.peers) if (s !== except) p.send(m)
     }
     const join = (r: RoomState, msg: Extract<ClientMsg, { t: 'hello' }>) => {
+      // a client of a revision before the room's cannot apply what the room holds, or would hold another document
+      // after it (before anything else: it is given no site)
+      rev = msg.rev ?? 0
+      if (rev < r.rev) return send({ t: 'error', message: NEWER })
+      if (rev > (this.opts.maxRev ?? OPS_REV)) return send({ t: 'error', message: OLDER })
       let from: number
       let snap: Snapshot | undefined
       let reset: boolean
@@ -291,7 +316,7 @@ export class CollabHub {
         reset = from > r.published || from < r.start || (from > 0 && !snap)
         // a snapshot joined by opening the base file: a client that cannot bring that file to it would edit the upload
         // as if it were the snapshot's document (see `Snapshot.init`)
-        if (!reset && snap?.init && !msg.init) return send({ t: 'error', message: 'This shared document needs a newer version of the editor' })
+        if (!reset && snap?.init && !msg.init) return send({ t: 'error', message: NEWER })
       }
       room = r
       // a site again only for the client it was given to: after a restart the hub does not know which client had
@@ -310,8 +335,24 @@ export class CollabHub {
         peers: [...r.peers.values()].map((p) => p.info),
         ...joined,
       })
-      r.peers.set(site, { info, send })
+      r.peers.set(site, {
+        info, send, rev,
+        outdated: () => {
+          send({ t: 'error', message: MOVED })
+          r.peers.delete(site)
+          broadcast({ t: 'leave', site })
+          room = undefined
+        },
+      })
       broadcast({ t: 'join', peer: info }, site)
+      // The room moves to the revision of the newest client: the copies that speak an older one stop here, before an
+      // operation they cannot apply reaches them (they load the editor again, and join with the newer one).
+      if (rev > r.rev) {
+        r.rev = rev
+        for (const p of [...r.peers.values()]) if (p.rev < rev) p.outdated()
+        // (the fingerprints the older copies reported are of their revision: nothing to hold a newer copy's against)
+        r.digests.clear()
+      }
     }
     const receive = (raw: ClientMsg) => {
       if (closed) return
@@ -351,6 +392,7 @@ export class CollabHub {
         const b: Batch = {
           seq: ++room.seq, site, base: Math.min(msg.base, room.seq - 1), id: msg.id, ops: msg.ops,
           time: Date.now(), user: p?.info.id ?? p?.info.name,
+          ...(rev ? { rev } : {}),
         }
         room.log.push(b)
         room.ids.add(b.id)
@@ -395,11 +437,14 @@ function createRoom(id: string, loaded: Loaded): RoomState {
     seq = start = snap.seq
     log = []
   }
+  // (what the room holds was made by clients of these revisions: one of a lower revision cannot join)
+  let rev = snap?.rev ?? 0
+  for (const b of rl.log) rev = Math.max(rev, b.rev ?? 0)
   let nextSite = Math.max(1, snap?.sites ?? 1)
   for (const b of log) nextSite = Math.max(nextSite, b.site + 1)
   for (const e of snap?.ctx ?? []) nextSite = Math.max(nextSite, e.site + 1)
   return {
-    id, seq, log, start, nextSite,
+    id, seq, log, start, nextSite, rev,
     // (what is loaded was stored)
     published: seq,
     unstored: [],
