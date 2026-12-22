@@ -258,6 +258,16 @@ describe('SVG pictures', () => {
     expect(svgImage(full)).toMatchObject({ svg: full, alt: 'A <b> c' })
     expect(svgImage('<svg/>').svg).toBe('<svg xmlns="http://www.w3.org/2000/svg"/>')
   })
+
+  test('a prolog comment that holds <svg> does not hide the root', () => {
+    const comment = '<?xml version="1.0"?>\n<!-- old: <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"></svg> -->\n'
+    const withViewBox = svgImage(comment + '<svg viewBox="0 0 100 50"></svg>')
+    expect([withViewBox.w, withViewBox.h]).toEqual([100, 50])
+    expect(withViewBox.svg).toBe(comment + '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"></svg>')
+    const withSize = svgImage(comment + '<svg width="10" height="10"></svg>')
+    expect([withSize.w, withSize.h]).toEqual([10, 10])
+    expect(withSize.svg).toBe(comment + '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>')
+  })
 })
 
 describe('text decoding', () => {

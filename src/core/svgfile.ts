@@ -10,16 +10,23 @@ import { dict } from './dict'
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const XLINK_NS = 'http://www.w3.org/1999/xlink'
 
+/** what may come before the root: an XML declaration, comments and a doctype */
+const PROLOG = /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*/i
+
 /** the text is an SVG document: an XML declaration, comments and a doctype may come before the root */
-export const isSvg = (text: string): boolean =>
-  /^﻿?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s/>]/i.test(text)
+export const isSvg = (text: string): boolean => {
+  const m = PROLOG.exec(text)
+  return !!m && /^<svg[\s/>]/i.test(text.slice(m[0].length))
+}
 
 /** the root <svg …> tag: where its attributes are (quotes may hold ">") */
 function rootTag(text: string): { at: number; attrs: string } | null {
-  const m = /<svg(?=[\s/>])/i.exec(text)
+  const start = PROLOG.exec(text)?.[0].length ?? 0
+  const m = /^<svg(?=[\s/>])/i.exec(text.slice(start))
   if (!m) return null
+  const at = start + 4
   let q = ''
-  let i = m.index + 4
+  let i = at
   for (; i < text.length; i++) {
     const c = text[i]
     if (q) {
@@ -28,7 +35,7 @@ function rootTag(text: string): { at: number; attrs: string } | null {
     else if (c === '>') break
   }
   if (i >= text.length) return null
-  return { at: m.index + 4, attrs: text.slice(m.index + 4, text[i - 1] === '/' ? i - 1 : i) }
+  return { at, attrs: text.slice(at, text[i - 1] === '/' ? i - 1 : i) }
 }
 
 /** an attribute's value (stroke-width is not width) */
