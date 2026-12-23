@@ -5,7 +5,7 @@ import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type Value } from './
 import { ArrayV, bool, compare, int, num, toBool, toNum, valueEq, type Val } from './values'
 
 /** Evaluate an argument of a pass-through function (missing => 0). */
-const arg = (a: Ast, ev: Ev, top: boolean): Val => (a.type === 'missing' ? 0 : ev.eval(a, top))
+const arg = (a: Ast, ev: Ev, top: boolean): Val => (a.type === 'missing' ? 0 : ev.evaluate(a, top))
 
 function logicals(args: Val[], ev: Ev): boolean[] {
   const out: boolean[] = []
@@ -26,7 +26,7 @@ function logicals(args: Val[], ev: Ev): boolean[] {
 
 /** IF; element-wise when the condition is an array (array formulas). */
 const IF = L(2, 3, (a, ev, top) => {
-  const cond = ev.operand(ev.eval(a[0], top), top)
+  const cond = ev.operand(ev.evaluate(a[0], top), top)
   const thenA = a[1]
   const elseA = a[2] as Ast | undefined
   if (!Array.isArray(cond)) {
@@ -51,7 +51,7 @@ const IF = L(2, 3, (a, ev, top) => {
 /** IFERROR / IFNA; element-wise over arrays. */
 function iferror(naOnly: boolean) {
   return L(2, 2, (a, ev, top) => {
-    const raw = ev.eval(a[0], top)
+    const raw = ev.evaluate(a[0], top)
     const v = ev.operand(raw, top)
     const hit = (x: Value) => x instanceof FormulaError && (!naOnly || x.code === '#N/A')
     if (Array.isArray(v)) {
@@ -72,7 +72,7 @@ export const LOGIC: Record<string, FnDef> = {
   IFS: L(2, INF, (a, ev, top) => {
     if (a.length % 2) return ERR.VALUE
     for (let i = 0; i < a.length; i += 2) {
-      const c = ev.scalar(ev.eval(a[i], top))
+      const c = ev.scalar(ev.evaluate(a[i], top))
       if (c instanceof FormulaError) return c
       if (bool(c)) return arg(a[i + 1], ev, top)
     }
@@ -87,7 +87,7 @@ export const LOGIC: Record<string, FnDef> = {
   TRUE: A(0, 0, () => true),
   FALSE: A(0, 0, () => false),
   SWITCH: L(3, INF, (a, ev, top) => {
-    const x = ev.scalar(ev.eval(a[0], top))
+    const x = ev.scalar(ev.evaluate(a[0], top))
     if (x instanceof FormulaError) return x
     let i = 1
     for (; i + 1 < a.length; i += 2) {
@@ -98,7 +98,7 @@ export const LOGIC: Record<string, FnDef> = {
     return i < a.length ? arg(a[i], ev, top) : ERR.NA
   }),
   CHOOSE: L(2, INF, (a, ev, top) => {
-    const sel = ev.operand(ev.eval(a[0], top), top)
+    const sel = ev.operand(ev.evaluate(a[0], top), top)
     if (!Array.isArray(sel)) {
       const i = int(sel)
       if (i < 1 || i >= a.length) return ERR.VALUE

@@ -19,7 +19,8 @@ const UA = 'Mozilla/5.0 (compatible; formula-coverage)'
 interface Entry {
   name: string
   category: string
-  url: string
+  /** its help page, as written from the address of the list (see pageRef) */
+  page: string
   /** the version of Excel that added it, when the list says */
   since?: string
   /** listed under Compatibility: an old name of a function */
@@ -101,6 +102,25 @@ const text = (s: string) =>
 
 const rowsOf = (html: string) => [...html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map((m) => [...m[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => c[1]))
 
+/** the address of a page kept by pageRef */
+const pageUrl = (page: string, list: string) => new URL(page, list).href
+
+/**
+ * A help page as a list keeps it: its address as written from the list's own (`functions/abs-function` beside the list of Excel,
+ * `/docs/answer/3093278` on the host of Google's), so the address of a help center is written once, above. A page of another
+ * host keeps its whole address.
+ */
+function pageRef(href: string, list: string): string {
+  const url = new URL(href, list)
+  const from = new URL(list)
+  if (url.origin !== from.origin) return url.href
+  const folder = from.pathname.slice(0, from.pathname.lastIndexOf('/') + 1)
+  const path = url.pathname + url.search + url.hash
+  const ref = url.pathname.length > folder.length && url.pathname.startsWith(folder) ? path.slice(folder.length) : path
+  // (a name with a colon in its first part would be read back as a scheme: such a page keeps its whole address too)
+  return pageUrl(ref, list) === url.href ? ref : url.href
+}
+
 function parseExcel(html: string): Entry[] {
   const out: Entry[] = []
   for (const cells of rowsOf(html)) {
@@ -110,13 +130,13 @@ function parseExcel(html: string): Entry[] {
     if (!href || !cat) continue
     const label = text(cells[0])
     const since = /\(([^)]+)\)\s*$/.exec(label)?.[1]
-    const url = href.startsWith('http') ? href : href.startsWith('/') ? `https://support.microsoft.com${href}` : `https://support.microsoft.com/en-us/excel/${href}`
+    const page = pageRef(href, EXCEL_URL)
     for (const part of label.replace(/\([^)]*\)\s*$/, '').split(',')) {
       // (the list has a stray letter after a name or two: BETA.INVn)
       const name = part.replace(/\bfunctions?\b/i, '').trim().replace(/[a-z]+$/, '')
       if (!/^[A-Z][A-Z0-9_.]*$/.test(name)) continue
       const old = cat === 'Compatibility'
-      out.push({ name, category: old ? (OLD[name] ?? 'Statistical') : (CATEGORY[cat] ?? cat), url, ...(since ? { since } : {}), ...(old ? { old } : {}) })
+      out.push({ name, category: old ? (OLD[name] ?? 'Statistical') : (CATEGORY[cat] ?? cat), page, ...(since ? { since } : {}), ...(old ? { old } : {}) })
     }
   }
   return out
@@ -130,7 +150,7 @@ function parseSheets(html: string): Entry[] {
     const cat = text(cells[0])
     const href = /href="([^"]+)"/.exec(cells[3])?.[1]
     if (!/^[A-Z][A-Z0-9_.]*$/.test(name) || !href || out.has(name)) continue
-    out.set(name, { name, category: CATEGORY[cat] ?? cat, url: href.startsWith('http') ? href : `https://support.google.com${href}` })
+    out.set(name, { name, category: CATEGORY[cat] ?? cat, page: pageRef(href, SHEETS_URL) })
   }
   return [...out.values()]
 }
@@ -184,14 +204,14 @@ function report(): string {
   const count = (names: string[]) => names.filter((n) => have.has(n)).length
   const line = (label: string, names: string[]) => [label, String(names.length), String(count(names)), String(names.length - count(names)), pct(count(names), names.length)]
   const COUNTS = ['Functions', 'Computed', 'Missing', 'Coverage']
-  const link = (n: string, of: Map<string, Entry>) => {
+  const link = (n: string, of: Map<string, Entry>, list: string) => {
     const f = of.get(n)
-    return f ? `[${f.since ?? 'yes'}](${f.url})` : ''
+    return f ? `[${f.since ?? 'yes'}](${pageUrl(f.page, list)})` : ''
   }
   const table = (names: string[], withCategory: boolean) =>
     grid(
       ['Function', ...(withCategory ? ['Category'] : []), 'Excel', 'Google Sheets', 'Notes'],
-      names.map((n) => [`\`${n}\``, ...(withCategory ? [category(n)] : []), link(n, inExcel), link(n, inSheets), inExcel.get(n)?.old ? 'old name' : '']),
+      names.map((n) => [`\`${n}\``, ...(withCategory ? [category(n)] : []), link(n, inExcel, EXCEL_URL), link(n, inSheets, SHEETS_URL), inExcel.get(n)?.old ? 'old name' : '']),
     )
   const byCategory = (names: string[]) => ORDER.map((c) => [c, names.filter((n) => category(n) === c)] as const).filter(([, list]) => list.length)
 
