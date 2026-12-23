@@ -681,7 +681,7 @@ export const ARRAY: Record<string, FnDef> = {
   }),
 
   // Google Sheets
-  ARRAYFORMULA: L(1, 1, (a, ev) => ev.eval(a[0], false)),
+  ARRAYFORMULA: L(1, 1, (a, ev) => ev.evaluate(a[0], false)),
   FLATTEN: A(1, INF, (a, ev) => out(a.flatMap((x) => grid(x, ev).flat()).map((v) => [v]))),
   ARRAY_CONSTRAIN: A(3, 3, (a, ev) => {
     const d = grid(a[0], ev)

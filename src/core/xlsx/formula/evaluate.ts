@@ -83,7 +83,7 @@ export class Evaluator implements Ev {
     return ERR.NAME
   }
 
-  eval(ast: Ast, top: boolean): Val {
+  evaluate(ast: Ast, top: boolean): Val {
     switch (ast.type) {
       case 'num':
       case 'str':
@@ -98,7 +98,7 @@ export class Evaluator implements Ev {
       case 'name':
         return this.named(ast.name, ast.sheet, top)
       case 'invoke':
-        return this.invoke(this.eval(ast.fn, false), this.args(ast.args))
+        return this.invoke(this.evaluate(ast.fn, false), this.args(ast.args))
       case 'array':
         return new ArrayV(ast.rows)
       case 'ref':
@@ -108,7 +108,7 @@ export class Evaluator implements Ev {
       case 'union': {
         const areas: RangeV[] = []
         for (const it of ast.items) {
-          const v = this.eval(it, false)
+          const v = this.evaluate(it, false)
           if (v instanceof RangeV) areas.push(v)
           else if (v instanceof UnionV) areas.push(...v.areas)
           else return v instanceof FormulaError ? v : ERR.VALUE
@@ -116,7 +116,7 @@ export class Evaluator implements Ev {
         return new UnionV(areas)
       }
       case 'unary': {
-        const v = this.operand(this.eval(ast.arg, top), top)
+        const v = this.operand(this.evaluate(ast.arg, top), top)
         if (ast.op === '+') return Array.isArray(v) ? new ArrayV(v) : v
         return map1(v, (x) => {
           const n = toNum(x)
@@ -124,13 +124,13 @@ export class Evaluator implements Ev {
         })
       }
       case 'percent':
-        return map1(this.operand(this.eval(ast.arg, top), top), (x) => {
+        return map1(this.operand(this.evaluate(ast.arg, top), top), (x) => {
           const n = toNum(x)
           return n instanceof FormulaError ? n : n / 100
         })
       case 'binary': {
-        const l = this.operand(this.eval(ast.left, top), top)
-        const r = this.operand(this.eval(ast.right, top), top)
+        const l = this.operand(this.evaluate(ast.left, top), top)
+        const r = this.operand(this.evaluate(ast.right, top), top)
         const op = ast.op
         const last = ast === this.root
         return map2(l, r, (a, b) => binop(op, a, b, last))
@@ -142,7 +142,7 @@ export class Evaluator implements Ev {
 
   /** the values of the arguments of a function value (one left out is undefined) */
   private args(args: Ast[]): (Val | undefined)[] {
-    return args.map((a) => (a.type === 'missing' ? undefined : this.eval(a, false)))
+    return args.map((a) => (a.type === 'missing' ? undefined : this.evaluate(a, false)))
   }
 
   private bound(name: string): Scope | undefined {
@@ -177,7 +177,7 @@ export class Evaluator implements Ev {
       if (name.includes('[')) return this.structured(name)
     }
     const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined)
-    if (def) return guard(() => this.apart(() => this.eval(def, top)))
+    if (def) return guard(() => this.apart(() => this.evaluate(def, top)))
     if (sheet === undefined) {
       const tb = this.provider.table?.(name, this.sheet, this.r, this.c)
       if (tb) return new RangeV(tb.sheet, tb.r0 + tb.headers, tb.c0, Math.max(tb.r0 + tb.headers, tb.r1 - tb.totals), tb.c1)
@@ -244,10 +244,10 @@ export class Evaluator implements Ev {
         const n = a[i]
         if (n.type !== 'name' || n.sheet !== undefined || n.name.includes('[')) return ERR.VALUE
         // (each value sees the names before it)
-        const value = this.eval(a[i + 1], false)
+        const value = this.evaluate(a[i + 1], false)
         this.scope = { name: local(n.name), value, parent: this.scope }
       }
-      return this.eval(a[a.length - 1], top)
+      return this.evaluate(a[a.length - 1], top)
     } finally {
       this.scope = saved
     }
@@ -273,7 +273,7 @@ export class Evaluator implements Ev {
       const saved = this.scope
       this.scope = scope
       try {
-        return this.eval(body, false)
+        return this.evaluate(body, false)
       } finally {
         this.scope = saved
       }
@@ -310,9 +310,9 @@ export class Evaluator implements Ev {
   }
 
   private rangeOp(left: Ast, right: Ast): Val {
-    const l = this.eval(left, false)
+    const l = this.evaluate(left, false)
     if (l instanceof FormulaError) return l
-    const r = this.eval(right, false)
+    const r = this.evaluate(right, false)
     if (r instanceof FormulaError) return r
     if (!(l instanceof RangeV) || !(r instanceof RangeV) || !sameSheet(l.sheet, r.sheet)) return ERR.VALUE
     return new RangeV(l.sheet, Math.min(l.r0, r.r0), Math.min(l.c0, r.c0), Math.max(l.r1, r.r1), Math.max(l.c1, r.c1))
@@ -328,7 +328,7 @@ export class Evaluator implements Ev {
       // a defined name that is a LAMBDA
       const def = this.provider.name?.(name, this.sheet)
       if (def) {
-        const f = guard(() => this.apart(() => this.eval(def, false)))
+        const f = guard(() => this.apart(() => this.evaluate(def, false)))
         if (f instanceof LambdaV) return this.invoke(f, this.args(args))
       }
       return this.unsupported()
@@ -336,7 +336,7 @@ export class Evaluator implements Ev {
     const def = FUNCTIONS[name]
     if (args.length < def.min || args.length > def.max) return ERR.VALUE
     if (def.kind === 'lazy') return guard(() => def.fn(args, this, top))
-    const vals = args.map((a) => this.eval(a, def.scalarArgs && top))
+    const vals = args.map((a) => this.evaluate(a, def.scalarArgs && top))
     return guard(() => def.fn(vals, this, top))
   }
 
@@ -479,7 +479,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
   setDate1904(!!ctx.provider.date1904)
   try {
     const ev = new Evaluator(ctx, ast)
-    const v = ev.eval(ast, true)
+    const v = ev.evaluate(ast, true)
     return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : v instanceof UnionV ? ERR.VALUE : v instanceof LambdaV ? ERR.CALC : v)
   } catch (e) {
     if (e instanceof EvalSignal) throw e
@@ -499,7 +499,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
   const fill = (f: (i: number, j: number) => Value) => Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => f(i, j)))
   try {
     const ev = new Evaluator(ctx, ast)
-    const v = ev.eval(ast, false)
+    const v = ev.evaluate(ast, false)
     const data = v instanceof UnionV ? [[ERR.VALUE as Value]] : ev.toArray(v)
     return fill((i, j) => settle(pick(data, i, j)))
   } catch (e) {
@@ -520,7 +520,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
   setDate1904(!!ctx.provider.date1904)
   try {
     const ev = new Evaluator(ctx, ast)
-    const v = ev.eval(ast, false)
+    const v = ev.evaluate(ast, false)
     if (v instanceof UnionV) return [[ERR.VALUE]]
     const data = ev.toArray(v)
     if (!data.length || !data[0].length) return [[ERR.CALC]]
@@ -541,7 +541,7 @@ export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | und
   const prev = getDate1904()
   setDate1904(!!ctx.provider.date1904)
   try {
-    const v = new Evaluator(ctx, ast).eval(ast, false)
+    const v = new Evaluator(ctx, ast).evaluate(ast, false)
     return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
   } catch (e) {
     if (e instanceof EvalSignal) throw e
