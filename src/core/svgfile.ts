@@ -10,21 +10,62 @@ import { dict } from './dict'
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const XLINK_NS = 'http://www.w3.org/1999/xlink'
 
-/** what may come before the root: an XML declaration, comments and a doctype */
-const PROLOG = /^\uFEFF?\s*(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*/i
-
-/** the text is an SVG document: an XML declaration, comments and a doctype may come before the root */
-export const isSvg = (text: string): boolean => {
-  const m = PROLOG.exec(text)
-  return !!m && /^<svg[\s/>]/i.test(text.slice(m[0].length))
+/** past the comment or processing instruction at i; i when there is none, -1 when it does not end */
+function skipMisc(text: string, i: number): number {
+  const close = text.startsWith('<!--', i) ? '-->' : text.startsWith('<?', i) ? '?>' : ''
+  if (!close) return i
+  const e = text.indexOf(close, i + (close === '-->' ? 4 : 2))
+  return e < 0 ? -1 : e + close.length
 }
 
-/** the root <svg …> tag: where its attributes are (quotes may hold ">") */
+/** past the doctype at i: its quotes, comments and internal subset [ … ] may hold ">"; -1 when it does not end */
+function skipDoctype(text: string, i: number): number {
+  let q = ''
+  let depth = 0
+  for (i += 9; i < text.length; i++) {
+    const c = text[i]
+    if (q) {
+      if (c === q) q = ''
+      continue
+    }
+    const e = skipMisc(text, i)
+    if (e < 0) return -1
+    if (e > i) i = e - 1
+    else if (c === '"' || c === "'") q = c
+    else if (c === '[') depth++
+    else if (c === ']') depth--
+    else if (c === '>' && depth <= 0) return i + 1
+  }
+  return -1
+}
+
+/** where the root element starts: after a byte order mark, processing instructions, comments and an SVG doctype; -1 when one of them does not end */
+function rootAt(text: string): number {
+  const space = /[\s\uFEFF]*/y
+  const doctype = /<!DOCTYPE\s+svg(?=[\s[>])/iy
+  let i = 0
+  for (;;) {
+    space.lastIndex = i
+    space.test(text)
+    i = doctype.lastIndex = space.lastIndex
+    const e = doctype.test(text) ? skipDoctype(text, i) : skipMisc(text, i)
+    if (e < 0 || e === i) return e
+    i = e
+  }
+}
+
+/** the text is an SVG document: processing instructions, comments and a doctype may come before the root */
+export const isSvg = (text: string): boolean => {
+  const at = rootAt(text)
+  return at >= 0 && /^<svg[\s/>]/i.test(text.slice(at, at + 5))
+}
+
+/** the root <svg …> tag: where its attributes are (quotes may hold ">"); the first <svg when something else comes before it */
 function rootTag(text: string): { at: number; attrs: string } | null {
-  const start = PROLOG.exec(text)?.[0].length ?? 0
-  const m = /^<svg(?=[\s/>])/i.exec(text.slice(start))
+  const start = Math.max(rootAt(text), 0)
+  const m = /<svg(?=[\s/>])/i.exec(text.slice(start))
   if (!m) return null
-  const at = start + 4
+  const at = start + m.index + 4
   let q = ''
   let i = at
   for (; i < text.length; i++) {
