@@ -93,6 +93,8 @@ interface Coming<T extends Block> {
   list: T[]
   all: T[]
   held: Block[]
+  /** top-level blocks of `list` that never left the document and stand elsewhere: the entry has them, they are not put in again */
+  stayed: Set<Block>
 }
 
 export interface FormatState {
@@ -1036,19 +1038,24 @@ export class DocxEditor implements RichHost<Paragraph> {
    */
   private coming<T extends Block>(e: Entry, list: T[], here: Block[]): Coming<T> {
     // (no collaborator edited anything since: nothing of it can be there)
-    if (this.remoteLast <= (e.made ?? 0)) return { list, all: list, held: [] }
+    if (this.remoteLast <= (e.made ?? 0)) return { list, all: list, held: [], stayed: new Set() }
     const taken = new Set(here.map((b) => (b.t === 'p' ? b.pid : undefined)))
     const away = [...new Set<Block>(list)].filter((b) => (b.t === 'p' ? b.pid !== undefined && !taken.has(b.pid) : !here.some((x) => sameBlock(x, b))))
     const standing = this.standing(away)
-    if (!standing.size) return { list, all: list, held: [] }
+    if (!standing.size) return { list, all: list, held: [], stayed: new Set() }
     const made = e.made ?? 0
     const fresh = new Map<number, number>()
     const held = new Set<Block>()
     const left = new Set<Block>()
+    const stayed = new Set<Block>()
     for (const [b, now] of standing) {
       // (one that never went, the undo did not find it where the entry had it, has no record: it is the one that is there)
       if (b.t === 'p' && (this.back.get(b.pid!)?.lost ?? 0) > made) {
         if (!fresh.has(b.pid!)) fresh.set(b.pid!, this.nextPid++)
+        continue
+      }
+      if (e.blocks && !(b.t === 'p' && (this.back.get(b.pid!)?.t ?? 0) > made)) {
+        stayed.add(b)
         continue
       }
       left.add(b)
@@ -1059,7 +1066,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       const pid = b.t === 'p' ? fresh.get(b.pid!) : undefined
       return b.t === 'p' && pid !== undefined ? { ...b, ...this.emptyPara(b), pid, ps: b.ps, runs: b.runs, pd: b.pd, sid: b.sid } : b
     }
-    return { list: list.filter((b) => !left.has(b)).map(renamed), all: list.map(renamed), held: [...held] }
+    const all = list.map(renamed)
+    return { list: all.filter((_, i) => !left.has(list[i])), all, held: [...held], stayed }
   }
 
   /** those of `list` the document holds → its blocks that are them: the parts of a paragraph, wherever it is; a table */
@@ -1180,7 +1188,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const cut = gone ? parts : []
     // (converted again, as a paragraph's undo is, and as a collaborator's copy converts what the undo brings: the
     // paragraphs the step held may never have been, a paste's runs as the clipboard gave them)
-    this.replaceBlocks(bi, n + cut.length, this.keepCurrent(back.list, from, bi, n), side === 'before' ? e.selBefore : e.selAfter, false, true)
+    const next = this.keepCurrent(back.list, from, bi, n).filter((b) => !back.stayed.has(b))
+    this.replaceBlocks(bi, n + cut.length, next, side === 'before' ? e.selBefore : e.selAfter, false, true)
     return this.applied(e, side, back, [...now, ...cut], gone ? parts : undefined)
   }
 
