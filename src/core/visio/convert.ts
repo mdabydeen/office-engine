@@ -7,7 +7,7 @@
 import { THEME } from '../convert'
 import { fileHex } from '../color'
 import { OoxmlPack, Part, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, THEME_CT } from '../ooxml'
-import { isWebImage, OpcPackage, relsOfType, type Rels } from '../opc'
+import { OpcPackage, relsOfType, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import type { ZipArchive } from '../zip'
 import { apply, mul, placement, roundCorners, sectionPath, subPaths, transform, type Matrix, type SubPath } from './geometry'
@@ -751,8 +751,7 @@ class VisioConverter {
     )
     pack.add('ppt/theme/theme1.xml', THEME, THEME_CT)
     pack.addMain(presRels, pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(SW), cy: emu(SH) }))
-    // (metafiles and TIFF pictures are listed as unnamed binary data here, as they always were)
-    for (const [src, name] of this.media) pack.addMedia(`ppt/media/${name}`, await zip.bytes(src), isWebImage(name) ? undefined : 'application/octet-stream')
+    for (const [src, name] of this.media) pack.addWebMedia(`ppt/media/${name}`, await zip.bytes(src))
     return pack.pack()
   }
 }

@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { blankPptx, parasToDocx, rowsToXlsx, textToParas } from '../src/core/convert'
+import { imageLoader } from '../src/core/draw/image'
 import { openIwork } from '../src/core/iwork'
 import { convertCfb, convertOdfZip, convertRtf } from '../src/core/legacy'
 import { OoxmlPack, Part, xlsxPack } from '../src/core/ooxml'
@@ -42,13 +43,27 @@ describe('OoxmlPack', () => {
     expect(await zip.text('_rels/.rels')).toContain('Target="ppt/presentation.xml"')
   })
 
-  test('the pictures of Word 97 files keep their types, QuickDraw ones too; an unknown extension is binary data', async () => {
+  test('content types of pictures: metafiles, QuickDraw and TIFF by their type, an unknown extension as binary data', async () => {
     const pack = xlsxPack(0)
     for (const ext of ['pict', 'emf', 'wmf', 'tiff', 'xyz']) pack.addMedia(`word/media/a.${ext}`, new Uint8Array([1]))
     const xml = await (await unzip(await pack.pack())).text(TYPES)
     expect([...xml.matchAll(/Extension="(\w+)" ContentType="([^"]*)"/g)].slice(2).map((m) => `${m[1]} ${m[2]}`)).toEqual([
       'pict image/pict', 'emf image/x-emf', 'wmf image/x-wmf', 'tiff image/tiff', 'xyz application/octet-stream',
     ])
+  })
+
+  test('addWebMedia (Keynote, Pages, Visio): only the pictures a browser shows by their type', async () => {
+    const pack = xlsxPack(0)
+    for (const ext of ['PNG', 'jpe', 'ico', 'tif', 'emf', 'pict', 'vml']) pack.addWebMedia(`ppt/media/a.${ext}`, new Uint8Array([1]))
+    const xml = await (await unzip(await pack.pack())).text(TYPES)
+    expect([...xml.matchAll(/Extension="(\w+)" ContentType="([^"]*)"/g)].slice(2).map((m) => `${m[1]} ${m[2]}`)).toEqual([
+      'png image/png', 'jpe image/jpeg', 'ico image/x-icon', ...['tif', 'emf', 'pict', 'vml'].map((e) => `${e} application/octet-stream`),
+    ])
+  })
+
+  test('relationships: `rel` gives a target one id, `addRel` a new one each time', () => {
+    const part = new Part('xl/worksheets/sheet1.xml')
+    expect([part.rel('image', 'a'), part.rel('image', 'a'), part.addRel('image', 'a'), part.rel('image', 'a'), part.rel('image', 'b')]).toEqual(['rId1', 'rId1', 'rId2', 'rId1', 'rId3'])
   })
 })
 
@@ -83,4 +98,24 @@ test('a metafile in a Visio drawing is listed as binary data, a PNG picture as o
   b.page('Page-1', pic(1, 'rId1') + pic(2, 'rId2'), { images: ['a.emf', 'b.png'] })
   const xml = await (await unzip(await visioToPptx(await unzip(await b.zip())))).text(TYPES)
   expect(xml).toContain('<Default Extension="emf" ContentType="application/octet-stream"/><Default Extension="png" ContentType="image/png"/>')
+})
+
+test('imageLoader: a picture is read once; one that cannot be read is null, with a warning in words whatever was thrown', async () => {
+  const warnings: string[] = []
+  const thrown: Record<string, unknown> = { error: new Error('gone'), like: { message: 'bad CRC' }, text: 'no', none: undefined, bare: Object.create(null) }
+  let reads = 0
+  const load = imageLoader(
+    async (name) => {
+      reads++
+      if (name in thrown) throw thrown[name]
+      return name === 'missing' ? null : new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    },
+    (w) => warnings.push(w.replace('A picture could not be read: ', '')),
+  )
+  expect(await load('a.png')).toMatchObject({ type: 'image/png', key: 'a.png' })
+  expect(await load('a.png')).toBe(await load('a.png'))
+  expect(reads).toBe(1)
+  expect(await load('missing')).toBeNull()
+  for (const name of Object.keys(thrown)) expect(await load(name)).toBeNull()
+  expect(warnings).toEqual(['gone', 'bad CRC', 'no', 'undefined', 'an error'])
 })

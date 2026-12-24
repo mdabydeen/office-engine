@@ -386,7 +386,8 @@ class XlsBook {
     const packSheets: XlsxPackSheet[] = outs.map((o, k) => {
       const part = new Part(`xl/worksheets/sheet${k + 1}.xml`)
       o.links.forEach((l) => {
-        if (l.target) part.rel('hyperlink', uriText(l.target), true)
+        // one each: the sheet numbers its links in their order
+        if (l.target) part.addRel('hyperlink', uriText(l.target), true)
       })
       if (o.notes.length) {
         pack.addDefault('vml')

@@ -430,6 +430,20 @@ describe('xls: records xlwt does not write', () => {
     expect(rels).toContain('Target="../comments1.xml"')
     expect(x.has('xl/drawings/vmlDrawing1.vml')).toBe(true)
   })
+
+  test('each link of a sheet has its own relationship, also two of the same page; a sheet name keeps its spaces', async () => {
+    const links = [hlinkUrl(0, 0, 'https://a.example/', 'A'), hlinkUrl(1, 0, 'https://a.example/', 'A'), hlinkUrl(2, 0, 'https://b.example/', 'B')]
+    const x = await xlsxParts(xlsFile({ sst: [], sheets: [{ name: ' A ', records: [number(0, 0, 1), ...links] }] }))
+    const rels = await x.text('xl/worksheets/_rels/sheet1.xml.rels')
+    const target = (id: string) => new RegExp(`Id="${id}"[^>]*Target="([^"]*)"`).exec(rels)?.[1]
+    const xml = await x.text('xl/worksheets/sheet1.xml')
+    expect([...xml.matchAll(/<hyperlink ref="(\w+)" r:id="(\w+)"/g)].map((m) => [m[1], target(m[2])])).toEqual([
+      ['A1', 'https://a.example/'],
+      ['A2', 'https://a.example/'],
+      ['A3', 'https://b.example/'],
+    ])
+    expect(await x.text('xl/workbook.xml')).toContain('<sheet name=" A " ')
+  })
 })
 
 describe('xls: other files', () => {

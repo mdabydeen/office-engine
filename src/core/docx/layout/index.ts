@@ -67,7 +67,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     opts.onWarning?.(text)
   }
   const authors = new Map<string, number>()
-  const image = imageLoader(opts.part, warn)
+  const image = imageLoader((name) => opts.part(name), warn)
   const env: Env = {
     fonts: opts.fonts,
     font: input.meta.font ?? '"Times New Roman", serif',

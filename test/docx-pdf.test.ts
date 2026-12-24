@@ -257,9 +257,10 @@ describe('lines on the page', () => {
       expect(heb.x + width(heb)).toBeCloseTo(96 + 624, 1)
     })
 
+    const parts: DocxParts = { files: { 'word/media/a.png': TINY_PNG }, rels: `<Relationship Id="rImg" Type="${R}/image" Target="media/a.png"/>`, types: '<Default Extension="png" ContentType="image/png"/>' }
+    const pic = `<w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+
     test('a picture in the line stands with the text around it, whatever the paragraph\'s direction', async () => {
-      const parts: DocxParts = { files: { 'word/media/a.png': TINY_PNG }, rels: `<Relationship Id="rImg" Type="${R}/image" Target="media/a.png"/>`, types: '<Default Extension="png" ContentType="image/png"/>' }
-      const pic = `<w:r><w:drawing><wp:inline><wp:extent cx="457200" cy="457200"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rImg"/></pic:blipFill><pic:spPr/></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
       const run = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
       const xs = (page: Page, a: string, b: string) => {
         const ts = texts(page.items)
@@ -276,6 +277,22 @@ describe('lines on the page', () => {
       const [first, im2, second] = xs(ltr, 'אבג', 'דהו')
       expect(second).toBeLessThan(im2)
       expect(im2).toBeLessThan(first)
+    })
+
+    test('the options may be an object whose `part` reads from itself', async () => {
+      const { pkg, input } = await open(`<w:p>${pic}</w:p>`, parts)
+      const warnings: string[] = []
+      const opts = {
+        fonts: fonts(),
+        pkg,
+        async part(name: string) {
+          return this.pkg.has(name) ? new Uint8Array(await (await this.pkg.blob(name)).arrayBuffer()) : null
+        },
+        onWarning: (w: string) => void warnings.push(w),
+      }
+      const [page] = await docxPages(input, opts)
+      expect(warnings).toEqual([])
+      expect(page.items.filter((i) => i.t === 'image')).toHaveLength(1)
     })
 
     test('a long paragraph of mixed directions with a page field: resolving it again on each page is work the layout bounds', async () => {

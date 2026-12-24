@@ -761,7 +761,7 @@ export class KeynoteConverter {
       true,
     )
     pack.addMain(presRels, pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(W), cy: emu(H) }))
-    for (const [name, bytes] of await this.media.bytes()) pack.addMedia(name, bytes)
+    for (const [name, bytes] of await this.media.bytes()) pack.addWebMedia(name, bytes)
     return pack.pack()
   }
 }

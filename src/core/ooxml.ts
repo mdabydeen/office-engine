@@ -39,7 +39,8 @@ export const PML_CLRMAP =
 
 // ---------------------------------------------------------------- OPC packaging
 
-const MIME: Record<string, string> = dict({
+/** the pictures a browser shows */
+const WEB_MIME: Record<string, string> = dict({
   png: 'image/png',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
@@ -49,6 +50,11 @@ const MIME: Record<string, string> = dict({
   svg: 'image/svg+xml',
   webp: 'image/webp',
   ico: 'image/x-icon',
+})
+const BINARY = 'application/octet-stream'
+
+const MIME: Record<string, string> = dict({
+  ...WEB_MIME,
   tif: 'image/tiff',
   tiff: 'image/tiff',
   emf: 'image/x-emf',
@@ -63,20 +69,24 @@ export class Part {
   private links = new Map<string, string>()
   constructor(readonly path: string) {}
 
-  /** relationship id of a target (relationship types are the officeDocument ones: image, hyperlink…) */
+  /** relationship id of a target, the same one for the same target (relationship types are the officeDocument ones: image, hyperlink…) */
   rel(type: string, target: string, external = false): string {
     const key = `${type} ${target}`
     let id = this.links.get(key)
-    if (id) return id
-    id = `rId${this.rels.length + 1}`
-    this.links.set(key, id)
-    this.rels.push(`<Relationship Id="${id}" Type="${REL_NS}/${type}" Target="${escAttr(target)}"${external ? ' TargetMode="External"' : ''}/>`)
+    if (!id) this.links.set(key, (id = this.addRel(type, target, external)))
     return id
   }
 
   get relsPath(): string {
     const slash = this.path.lastIndexOf('/')
     return `${this.path.slice(0, slash)}/_rels/${this.path.slice(slash + 1)}.rels`
+  }
+
+  /** a relationship of its own, whether or not the target has one: for references counted by their position */
+  addRel(type: string, target: string, external = false): string {
+    const id = `rId${this.rels.length + 1}`
+    this.rels.push(`<Relationship Id="${id}" Type="${REL_NS}/${type}" Target="${escAttr(target)}"${external ? ' TargetMode="External"' : ''}/>`)
+    return id
   }
 
   relsXml(): string {
@@ -140,11 +150,16 @@ export class OoxmlPack {
   /** registers a `<Default>` extension (e.g. `vml`, `png`) */
   addDefault(ext: string, contentType?: string): this {
     const e = ext.toLowerCase()
-    this.defaults.add(`<Default Extension="${e}" ContentType="${contentType ?? MIME[e] ?? 'application/octet-stream'}"/>`)
+    this.defaults.add(`<Default Extension="${e}" ContentType="${contentType ?? MIME[e] ?? BINARY}"/>`)
     return this
   }
 
-  /** adds a binary media file and registers its extension in `[Content_Types].xml` (`contentType`: other than the extension's own) */
+  /** adds a picture under its source's file extension: one a browser shows by its type, any other (a metafile, TIFF) as binary data */
+  addWebMedia(path: string, bytes: PartData): this {
+    return this.addMedia(path, bytes, WEB_MIME[path.split('.').pop()!.toLowerCase()] ?? BINARY)
+  }
+
+  /** adds a binary media file and registers its extension in `[Content_Types].xml` */
   addMedia(path: string, bytes: PartData, contentType?: string): this {
     this.files.set(path, bytes)
     const ext = path.split('.').pop()?.toLowerCase()
@@ -186,10 +201,14 @@ export function wmlDocumentXml(body: string, finalSect = '', ns = WML_NS): strin
 
 // ---------------------------------------------------------------- SpreadsheetML helpers
 
-/** Excel sheet name: forbidden characters replaced, 31-char limit, case-insensitive deduplication */
-export function smlSheetName(name: string, used: Set<string>, stripControls = false): string {
-  const re = stripControls ? /[[\]:*?/\\\u0000-\u001f]/g : /[[\]:*?/\\]/g
-  const base = name.replace(re, '_').replace(/^'+|'+$/g, '').slice(0, 31).trim() || 'Sheet'
+/**
+ * Excel sheet name: forbidden characters replaced, 31-char limit, case-insensitive deduplication. `biff`: a name Excel
+ * wrote itself, whose spaces at the ends are kept (a control character, from a damaged file, is replaced).
+ */
+export function smlSheetName(name: string, used: Set<string>, biff = false): string {
+  const re = biff ? /[[\]:*?/\\\u0000-\u001f]/g : /[[\]:*?/\\]/g
+  const cut = name.replace(re, '_').replace(/^'+|'+$/g, '').slice(0, 31)
+  const base = (biff ? cut : cut.trim()) || 'Sheet'
   let out = base
   for (let k = 2; used.has(out.toLowerCase()); k++) out = `${base.slice(0, 31 - ` (${k})`.length)} (${k})`
   used.add(out.toLowerCase())

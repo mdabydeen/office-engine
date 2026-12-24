@@ -739,7 +739,7 @@ export class PagesConverter {
     for (const [path, { part, xml }] of this.hf) {
       pack.add('word/' + path, xml, `${WML_CT}.${path.startsWith('header') ? 'header' : 'footer'}+xml`, part)
     }
-    for (const [name, bytes] of await this.media.bytes()) pack.addMedia(name, bytes)
+    for (const [name, bytes] of await this.media.bytes()) pack.addWebMedia(name, bytes)
     pack.addMain(docPart, documentXml)
     return pack.pack()
   }

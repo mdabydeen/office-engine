@@ -7,6 +7,16 @@ import type { ImageData } from './types'
 
 export { sniffImage }
 
+/** what went wrong, in words, whatever was thrown (an object with no way to be a string included) */
+function reason(e: unknown): string {
+  try {
+    const message = (e as Error | undefined)?.message
+    return typeof message === 'string' ? message : String(e)
+  } catch {
+    return 'an error'
+  }
+}
+
 /** Cached picture loader for PDF/drawing backends: reads a package part once, sniffs its MIME type, warns on error. */
 export function imageLoader(
   part: (name: string) => Promise<Uint8Array | null>,
@@ -25,13 +35,7 @@ export function imageLoader(
             return { bytes, type: kind ? `image/${kind === 'svg' ? 'svg+xml' : kind}` : 'application/octet-stream', key: target }
           },
           (e: unknown) => {
-            let msg = 'an error'
-            if (e instanceof Error) msg = e.message
-            else
-              try {
-                msg = String(e)
-              } catch {}
-            warn(`A picture could not be read: ${msg}`)
+            warn(`A picture could not be read: ${reason(e)}`)
             return null
           },
         )

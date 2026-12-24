@@ -1,4 +1,4 @@
-/** The page setup, view settings and comment shapes of the sheets of an OpenDocument spreadsheet, as XLSX writes them. */
+/** The page setup and view settings of the sheets of an OpenDocument spreadsheet, as XLSX writes them. */
 import { dict } from '../../dict'
 import { escText } from '../../raw'
 import { child, children, textContent, toPt, type OdfStyles, type ONode } from './common'
