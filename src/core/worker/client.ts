@@ -1,3 +1,4 @@
+import { passwordError } from '../filetype'
 import { isWebImage } from '../opc'
 import { pictureUrl } from '../svgfile'
 import type { DocSource } from '../source'
@@ -114,7 +115,7 @@ export class DocumentClient {
     if (!p) return
     this.pending.delete(msg.id)
     if (msg.ok) p.resolve(msg.result)
-    else p.reject(new Error(msg.error))
+    else p.reject(passwordError(msg.code) ?? new Error(msg.error))
   }
 
   /**

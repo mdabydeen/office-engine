@@ -3,7 +3,8 @@ import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, ens
 import type { CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
-import { BlobSource, openSource, type ByteSource, type DocSource } from '../source'
+import { BlobSource, BufferSource, openSource, type ByteSource, type DocSource } from '../source'
+import { decryptPackage } from '../crypto/office'
 import { isPdf, namedPdf } from '../filetype'
 import { decodeText, HAS_SOURCE, isMhtml, mayBePlain, mhtmlToHtml, plainFormat, plainToOffice, ungzipped, unpackedName } from '../plain'
 import { languageOf, languageOfFile } from '../syntax'
@@ -19,7 +20,7 @@ import { ZipArchive } from '../zip'
 import { isIworkZip, isLegacyIwork, openIwork } from '../iwork'
 import { isVisioZip, openVisio } from '../visio'
 import { isMsg, mailTextFormat, openMail, type OpenedMail } from '../mail'
-import { convertBiff, convertCfb, convertFlatOdf, convertOdfZip, convertRtf, legacyFormatOf, type Converted } from '../legacy'
+import { convertBiff, convertCfb, convertFlatOdf, convertOdfZip, convertRtf, isCfb, legacyFormatOf, type Converted } from '../legacy'
 import { XlsxCollabWorker, xlsxDigest } from '../../collab/xlsx-worker'
 import type { XOp } from '../../collab/xlsx-ops'
 import type { ApplyKind } from '../../collab/session'
@@ -82,12 +83,26 @@ export class Engine {
     const name = params.name ?? source.name
     const size = source.size
     // the first bytes say the format, whatever the name says (a real .doc named .docx, a web page named .xls): a ZIP is a package
-    const first = source.size ? await source.read(0, Math.min(source.size, 4096)) : new Uint8Array(0)
+    let first = source.size ? await source.read(0, Math.min(source.size, 4096)) : new Uint8Array(0)
     // a PDF file: shown as it is, nothing converted or read here (its pages are read where they are drawn)
     if (isPdf(first, namedPdf(name, source.type))) {
       this.kind = 'pdf'
       this.pdfFile = source
       return { kind: 'pdf', name, size }
+    }
+    // a .docx / .xlsx / .pptx with a password to open: what is encrypted in it is read from here on, as a file without one
+    // (from memory: a Blob may be written to the disk, where the document was not without its password)
+    let encrypted = false
+    let whole: Uint8Array | null = null
+    if (isCfb(first)) {
+      whole = await source.read(0, source.size)
+      const inside = await decryptPackage(whole, params.password, this.abort.signal)
+      if (inside) {
+        encrypted = true
+        whole = null
+        source = new BufferSource(inside, name)
+        first = inside.subarray(0, 4096)
+      }
     }
     const head = first[0] === 0x50 && first[1] === 0x4b && !mayBePlain(name) ? null : first
     // Word / Excel / PowerPoint 97-2003, RTF, flat OpenDocument: converted to the Office Open XML file they open as (editable)
@@ -97,7 +112,7 @@ export class Engine {
     const mailText = head && !legacy && !params.language?.trim() ? mailTextFormat(name, source.type, head) : null
     let mail: OpenedMail | null = null
     if (legacy || mailText) {
-      const bytes = await source.read(0, source.size)
+      const bytes = whole ?? (await source.read(0, source.size))
       if (mailText || (legacy === 'cfb' && isMsg(bytes))) mail = await openMail(bytes, mailText ?? 'msg', params.mail?.texts, params.mail?.locale)
       else converted = legacy === 'cfb' ? await convertCfb(bytes) : legacy === 'rtf' ? await convertRtf(bytes) : legacy === 'biff' ? await convertBiff(bytes) : await convertFlatOdf(bytes)
     }
@@ -147,6 +162,7 @@ export class Engine {
     const res: OpenResult = {
       kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(flavor ? { ext: flavor.ext } : {}),
+      ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
     }
     if (main.kind === 'docx') this.docx = await DocxDocument.open(pkg, main.path)

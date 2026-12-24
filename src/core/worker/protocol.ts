@@ -1,5 +1,6 @@
 import type { DocKind } from '../opc'
 import type { DocComment } from '../comments'
+import type { PasswordErrorCode } from '../filetype'
 import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
@@ -76,6 +77,12 @@ export interface OpenParams {
    * colored in it, whatever its name and type say. Without it, the name (main.ts) or MIME type tells a source file.
    */
   language?: string
+  /**
+   * The password that opens the file (.docx, .xlsx, .pptx encrypted by Office 2007 and later); one that needs none
+   * opens as ever. Without it, or with another, `open` fails with an error whose `code` is 'password-required' or
+   * 'wrong-password'. It is used to open the file and not kept.
+   */
+  password?: string
   /** gzip-compressed files (.csv.gz, .svgz): bytes they may unpack to (default: no limit) */
   maxUnpacked?: number
   /**
@@ -105,6 +112,8 @@ export interface OpenResult {
    * (odt, ods, odp); saving writes the Office Open XML file (docx, xlsx, pptx)
    */
   converted?: LegacyFormat
+  /** the file was encrypted and opened with its password: what `save` writes is not encrypted, it has no password */
+  encrypted?: true
   /**
    * The file is not the plain document of its kind but a variant: with macros (docm, xlsm, pptm), a template (dotx,
    * xltx, potx and their macro forms), a slide show (ppsx, ppsm). Saving keeps it that: this is the extension of the
@@ -269,5 +278,5 @@ export interface Events {
 }
 
 export type Req = { id: number; method: keyof Methods; args: unknown[] }
-export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string }
+export type Res = { id: number; ok: true; result: unknown } | { id: number; ok: false; error: string; code?: PasswordErrorCode }
 export type Evt = { event: keyof Events; data: unknown }

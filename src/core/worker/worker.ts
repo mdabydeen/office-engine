@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { PasswordError } from '../filetype'
 import { Engine } from './engine'
 import type { Evt, Req, Res } from './protocol'
 
@@ -14,6 +15,6 @@ ctx.onmessage = async (e: MessageEvent<Req>) => {
     const result = await engine.call(method, args)
     ctx.postMessage({ id, ok: true, result } satisfies Res)
   } catch (err) {
-    ctx.postMessage({ id, ok: false, error: (err as Error)?.message ?? String(err) } satisfies Res)
+    ctx.postMessage({ id, ok: false, error: (err as Error)?.message ?? String(err), ...(err instanceof PasswordError ? { code: err.code } : {}) } satisfies Res)
   }
 }

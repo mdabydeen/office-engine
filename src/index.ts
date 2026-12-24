@@ -17,6 +17,7 @@ export { type ViewerController, createViewerController, useViewerState, type For
 export { FormatBar, OutlineList, SheetTabs, StatusText, ZoomBar } from './react/chrome'
 
 export { DocumentClient, setDefaultWorker, type OpenOptions } from './core/worker/client'
+export { PasswordError, type PasswordErrorCode } from './core/filetype'
 export type { DocSource } from './core/source'
 export type { FontSource } from './core/fonts'
 export type { DocKind } from './core/opc'

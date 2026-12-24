@@ -2,9 +2,33 @@
  * What a file is when it is not what its name says (a PDF renamed .docx, a cut-short download, a web page saved as
  * .xls): the words for the error a user reads, and the formats of text files the engine cannot open.
  */
+import { dict } from './dict'
 
 /** said for every encrypted Office file (a compound file holding an encrypted package, a Word / Excel password flag) */
 export const PASSWORD_MESSAGE = 'This file is password-protected (encrypted): open it in Office and save it without a password'
+
+const PASSWORD_ERRORS = dict({
+  /** the file opens with a password, and none was given: ask for it and open again */
+  'password-required': PASSWORD_MESSAGE,
+  /** the password given is not the file's */
+  'wrong-password': 'The password is wrong: it does not open this file',
+})
+export type PasswordErrorCode = keyof typeof PASSWORD_ERRORS
+
+/**
+ * A file that a password opens, but not the one given (or none was). Protection no password opens here (an old .doc,
+ * rights management, another vendor's encryption) is an ordinary error saying PASSWORD_MESSAGE: asked for a password,
+ * the user could type any for ever. The message never has the password in it.
+ */
+export class PasswordError extends Error {
+  constructor(readonly code: PasswordErrorCode) {
+    super(PASSWORD_ERRORS[code])
+    this.name = 'PasswordError'
+  }
+}
+
+/** the password error a code read from a message (of a worker, a thread) names; undefined for any other code */
+export const passwordError = (code: unknown): PasswordError | undefined => (typeof code === 'string' && code in PASSWORD_ERRORS ? new PasswordError(code as PasswordErrorCode) : undefined)
 
 const at = (b: Uint8Array, offset: number, text: string) => [...text].every((ch, i) => b[offset + i] === ch.charCodeAt(0))
 
