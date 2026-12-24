@@ -170,6 +170,45 @@ describe('a protected file and the document shown', () => {
     await v.ready('xlsx')
   })
 
+  test('a source saved and edited again while the file chosen is opened is unsaved again', async () => {
+    const v = await viewer({ src: 'samples/sample.md', editable: true, onSave: true })
+    await v.page.getByTestId('de-code-toggle').click()
+    const input = v.page.getByTestId('de-source-input')
+    await input.fill('# One\n')
+    await v.chooseFile(async () => {
+      await v.menu('Open…')
+    }, chosen('slow.xlsx'))
+    await dialog(v).getByText('Continue').click()
+    await v.page.locator('.de-dialog input[type=password]').waitFor()
+    await enter(v, PASSWORD)
+    await v.save()
+    // (typed on without a pause: the document is not built again from it before the file is open)
+    for (let i = 0; i < 300 && !(await dialog(v).count()) && (await input.count()); i++) {
+      await input.pressSequentially('x').catch(() => {})
+      await v.page.waitForTimeout(30)
+    }
+    await dialog(v).getByText('Cancel').click()
+    expect(await input.inputValue()).toContain('xxx')
+  })
+
+  test('another file passed while it is asked whether to lose the edits: the question goes with the document', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true, controller: 1 })
+    await v.selectText('Highlights', 'end')
+    await v.page.keyboard.type(' one')
+    await v.chooseFile(async () => {
+      await v.menu('Open…')
+    }, chosen('slow.xlsx'))
+    await dialog(v).getByText('Continue').click()
+    await v.page.locator('.de-dialog input[type=password]').waitFor()
+    await enter(v, PASSWORD)
+    await v.selectText('Highlights', 'end')
+    await v.page.keyboard.type(' two')
+    await dialog(v).getByText('Continue').waitFor()
+    await v.page.evaluate(() => window.__setProps({ src: 'samples/sample.pptx' }))
+    await v.ready('pptx')
+    expect(await dialog(v).count()).toBe(0)
+  })
+
   test('cancelled, and another file passed with another onError: that one hears nothing of the first', async () => {
     const v = await locked('plan.docx')
     await v.page.keyboard.press('Escape')
@@ -187,6 +226,12 @@ describe('a protected file and the document shown', () => {
     await v.page.evaluate(() => window.__hook('locked/sales.xlsx', {}))
     await v.waitEvent('hook', 2)
     expect(await v.events('hook')).toMatchObject([{ kind: 'xlsx' }, { code: 'password-required' }])
+    // one typed in place of the host's wrong one is used again, however often the file is opened again
+    for (const [n, typed] of [[1, PASSWORD], [2], [3]] as const) {
+      await v.page.evaluate(([n, typed]) => window.__hook('locked/sales.xlsx', { password: 'wrong', headers: { 'X-Token': String(n) } }, typed), [n, typed] as const)
+      await v.waitEvent('hook', 2 + n)
+    }
+    expect((await v.events('hook')).slice(2)).toMatchObject([{ kind: 'xlsx' }, { kind: 'xlsx' }, { kind: 'xlsx' }])
   })
 
   test('another file passed while it asks: the question goes with the file', async () => {

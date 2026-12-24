@@ -27,8 +27,8 @@ declare global {
     __german: typeof de
     __ctl: ViewerController
     __overlap: (phase: number, props?: Partial<DocViewerProps>) => void
-    /** `useDocument` on its own, as a host with a view of its own has it: each document and error is an event 'hook' */
-    __hook: (src: string, options: OpenOptions) => void
+    /** `useDocument` on its own, as a host with a view of its own has it: each document and error is an event 'hook'; `typed`: what it is given when it asks for a password (without, it cannot ask) */
+    __hook: (src: string, options: OpenOptions, typed?: string) => void
     /** the fixture's pdf.js, for tests that read a PDF file themselves */
     __pdfjs: () => Promise<typeof import('pdfjs-dist')>
   }
@@ -191,15 +191,15 @@ function App() {
   </>
 }
 
-function HookHost({ src, options }: { src: string; options: OpenOptions }) {
-  const { client, error } = useDocument(src, options)
+function HookHost({ src, options, typed }: { src: string; options: OpenOptions; typed?: string }) {
+  const { client, error } = useDocument(src, options, false, typed === undefined ? undefined : async () => typed)
   useEffect(() => {
     if (client || error) log({ type: 'hook', kind: client?.kind, code: (error as { code?: string } | null)?.code })
   }, [client, error])
   return null
 }
 let hookRoot: Root | undefined
-window.__hook = (src, options) => (hookRoot ??= createRoot(document.createElement('div'))).render(<HookHost src={src} options={options} />)
+window.__hook = (src, options, typed) => (hookRoot ??= createRoot(document.createElement('div'))).render(<HookHost src={src} options={options} typed={typed} />)
 
 function HostChrome() {
   const root = useThemeRoot(undefined, undefined, { host: true })

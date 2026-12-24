@@ -539,8 +539,8 @@ function Viewer(props: DocViewerProps) {
 
   const editSource = (text: string) => {
     setCode(text)
-    edits.current++
-    if (!sourceEdited.current) setDirty(true)
+    // (each time: saved since the last one, the source is unsaved again)
+    setDirty(true)
     sourceEdited.current = true
     lastEdit.current = 'source'
     clearTimeout(reloadTimer.current)
@@ -663,8 +663,11 @@ function Viewer(props: DocViewerProps) {
   }, [])
   // a file opened to see whether it can be shown (File → Open, with unsaved changes) is given up with the document shown
   const trial = useRef<AbortController | null>(null)
+  // (and so is the question whether to replace that document)
   useEffect(() => {
-    if (!opened?.live) trial.current?.abort()
+    if (opened?.live) return
+    trial.current?.abort()
+    setConfirm(null)
   }, [src, opened])
   useEffect(() => () => trial.current?.abort(), [])
   const canOpen = allowOpen && !props.collab

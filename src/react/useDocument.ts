@@ -96,7 +96,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
       setState((s) => ({ ...s, progress: null }))
       return askRef.current!(wrong, signal)
     }
-    const opening = askRef.current ? openAsking(src, params, asking) : DocumentClient.open(src, params).then((client) => ({ client, password }))
+    const opening = askRef.current ? openAsking(src, params, asking) : DocumentClient.open(src, params).then((client) => ({ client, password: params.password }))
     opening.then(
       ({ client: c, password: fits }) => {
         if (!live) return c.destroy()
