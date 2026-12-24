@@ -12,6 +12,8 @@ beforeAll(() => {
   files['plan.docx'] = encryptAgile(sample('sample.docx'), PASSWORD)
   files['sales.xlsx'] = encryptStandard(sample('sample.xlsx'), PASSWORD)
   files['deck.pptx'] = encryptAgile(sample('sample.pptx'), PASSWORD)
+  // (seconds to check its password)
+  files['slow.xlsx'] = encryptAgile(sample('sample.xlsx'), PASSWORD, { spinCount: 2_000_000 })
 })
 
 /** the viewer on a protected file, at its dialog */
@@ -140,6 +142,51 @@ describe('a protected file and the document shown', () => {
     await v.ready('xlsx')
     expect(await dialog(v).count()).toBe(0)
     expect(await v.title()).toBe('sales.xlsx')
+  })
+
+  test('edits made while the file chosen is opened are not lost without a question', async () => {
+    const v = await viewer({ src: 'samples/sample.docx', editable: true, controller: 1 })
+    await v.selectText('Highlights', 'end')
+    await v.page.keyboard.type(' one')
+    const open = async () => {
+      await v.chooseFile(async () => {
+        await v.menu('Open…')
+      }, chosen('slow.xlsx'))
+      await dialog(v).getByText('Continue').click()
+      await v.page.locator('.de-dialog input[type=password]').waitFor()
+      await enter(v, PASSWORD)
+      // the document is still there to be edited
+      await v.selectText('Highlights', 'end')
+      await v.page.keyboard.type(' two')
+      await dialog(v).getByText('Continue').waitFor()
+    }
+    await open()
+    await dialog(v).getByText('Cancel').click()
+    expect(await v.pagesText()).toContain('Highlights two one')
+    expect(await v.events('load')).toHaveLength(1)
+    await open()
+    await dialog(v).getByText('Continue').click()
+    await v.waitEvent('load', 2)
+    await v.ready('xlsx')
+  })
+
+  test('cancelled, and another file passed with another onError: that one hears nothing of the first', async () => {
+    const v = await locked('plan.docx')
+    await v.page.keyboard.press('Escape')
+    await v.page.locator('.de-error').waitFor()
+    await v.page.evaluate(() => window.__setProps({ src: 'samples/sample.xlsx', onError: (e) => void window.__events.push({ type: 'other', message: e.message }) }))
+    await v.waitEvent('load')
+    expect(await v.events('error')).toHaveLength(1)
+    expect(await v.events('other')).toEqual([])
+  })
+
+  test('useDocument: a password the host takes back is not used again', async () => {
+    const v = await viewer({ src: 'samples/sample.docx' }, { setup: (v) => v.page.route('**/locked/*', (r) => r.fulfill({ body: Buffer.from(files['sales.xlsx']) })) })
+    await v.page.evaluate((password) => window.__hook('locked/sales.xlsx', { password }), PASSWORD)
+    await v.waitEvent('hook')
+    await v.page.evaluate(() => window.__hook('locked/sales.xlsx', {}))
+    await v.waitEvent('hook', 2)
+    expect(await v.events('hook')).toMatchObject([{ kind: 'xlsx' }, { code: 'password-required' }])
   })
 
   test('another file passed while it asks: the question goes with the file', async () => {

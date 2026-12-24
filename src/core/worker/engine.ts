@@ -75,8 +75,10 @@ export class Engine {
     // an engine opened again keeps nothing of the file before, also when this one fails to open
     this.forget()
     if (params.encoding && !knownEncoding(params.encoding)) throw new Error(`Unknown text encoding “${params.encoding}”`)
+    // (what a request needs and no more: the source keeps its options, and the password is not to be kept)
     let source = await openSource(src, {
-      ...params,
+      headers: params.headers,
+      credentials: params.credentials,
       signal: this.abort.signal,
       onProgress: (loaded, total) => this.emit('progress', { phase: 'download', loaded, total }),
     })

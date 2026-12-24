@@ -90,6 +90,8 @@ describe('files encrypted by the test encryptor', () => {
     // (the spec writes SHA-1 with a hyphen)
     await opens(encryptAgile(pkg, 'secret', { hash: 'SHA-1' }), 'secret', pkg)
     for (const saltSize of [1, 8, 20, 300]) await opens(encryptAgile(pkg, 'secret', { saltSize }), 'secret', pkg)
+    // the key of the integrity check as long as the salt, as the spec has it: past a block of the hash, its padding counts
+    for (const hash of ['SHA1', 'SHA512']) for (const saltSize of [16, 20, 63, 65, 127, 129, 144, 300]) await opens(encryptAgile(pkg, 'secret', { hash, saltSize, hmacKeySize: saltSize }), 'secret', pkg)
     await opens(encryptAgile(pkg, 'secret', { keyBits: 256, passwordKeyBits: 128 }), 'secret', pkg)
     await opens(encryptAgile(pkg, 'secret', { hash: 'SHA1', keyBits: 128, passwordKeyBits: 256 }), 'secret', pkg)
     await opens(encryptAgile(pkg, 'secret', { spinCount: 0 }), 'secret', pkg)
@@ -374,6 +376,30 @@ describe('the password is not told', () => {
       expect(JSON.stringify([info, events, wrong, damaged, logged])).not.toContain(secret)
     } finally {
       Object.assign(console, was)
+    }
+  })
+
+  test('nor kept by a document read from its address as it is shown', async () => {
+    const secret = 'correct horse battery staple'
+    const file = sample('sample.xlsx')
+    const was = globalThis.fetch
+    const asked: unknown[] = []
+    globalThis.fetch = (async (_url: string, init: RequestInit) => {
+      asked.push(init.headers, init.credentials)
+      const [, from, to] = /bytes=(\d+)-(\d+)/.exec((init.headers as Record<string, string>).Range)!
+      return new Response(file.slice(Number(from), Number(to) + 1), { status: 206, headers: { 'Content-Range': `bytes ${from}-${to}/${file.length}` } })
+    }) as unknown as typeof fetch
+    try {
+      const client = await DocumentClient.open('https://files.test/a.xlsx', { worker: false, password: secret, headers: { 'X-Token': '1' }, credentials: 'include' })
+      expect(client.kind).toBe('xlsx')
+      // (what the address needs still goes with every request)
+      expect(asked).toContainEqual(expect.objectContaining({ 'X-Token': '1' }))
+      expect(asked).toContain('include')
+      expect(Bun.inspect(client, { depth: 20 })).toContain('X-Token')
+      expect(Bun.inspect(client, { depth: 20 })).not.toContain(secret)
+      client.destroy()
+    } finally {
+      globalThis.fetch = was
     }
   })
 })

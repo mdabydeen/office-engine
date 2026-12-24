@@ -190,9 +190,10 @@ function readAgile(b: Uint8Array): Scheme {
       if (hmacKey && hmacValue) {
         aes.cbc(iv(BLOCK_KEY.hmacKey), hmacKey)
         aes.cbc(iv(BLOCK_KEY.hmacValue), hmacValue)
-        // The key whole: the spec gives it the length of the salt, Office that of the hash, and the zeros either is
-        // padded with change nothing (HMAC pads a key with zeros itself)
-        const mac = new Hmac(pkg.hash, hmacKey)
+        // The spec gives the key the length of the salt, Office that of the hash. Up to a block of the hash, the zeros
+        // either is padded with change nothing (HMAC pads a key with zeros itself); a longer key is hashed first, so
+        // its padding is cut off, and only a salt is that long
+        const mac = new Hmac(pkg.hash, hmacKey.length > ivHash.block ? hmacKey.subarray(0, pkg.salt.length) : hmacKey)
         // (2.3.4.14: the whole stream, its size field and padding too)
         await inSteps(data.length, signal, (from, to) => mac.update(data.subarray(from, to)))
         // the password was right (its verifier says so): the content is not what was encrypted

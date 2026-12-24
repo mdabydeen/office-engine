@@ -55,9 +55,10 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   keepRef.current = keep
   const askRef = useRef(ask)
   askRef.current = ask
-  // the password that opened `src`, for as long as that is the source: opened again (other headers, another worker), the
-  // file does not ask a second time. In memory only, and never given for another file.
-  const opened = useRef<{ src: DocSource; password?: string } | null>(null)
+  // the password typed for `src`, for as long as that is the source: opened again (other headers, another worker), the
+  // file does not ask a second time. In memory only, and never given for another file, nor once the host gives another
+  // password or takes its own back (`option`).
+  const typed = useRef<{ src: DocSource; option?: string; password: string } | null>(null)
   /** the client shown from now on; the one before it is closed */
   const show = (c: DocumentClient | null) => {
     if (shown.current && shown.current !== c) shown.current.destroy()
@@ -65,7 +66,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   }
   useEffect(() => () => show(null), [])
   useEffect(() => {
-    if (opened.current?.src !== src) opened.current = null
+    if (typed.current?.src !== src || typed.current?.option !== password) typed.current = null
     if (!src) {
       show(null)
       setState({ client: null, error: null, loading: false, progress: null })
@@ -87,7 +88,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
       language,
       headers: headersKey ? JSON.parse(headersKey) : undefined,
       mail: mail ? JSON.parse(mail) : undefined,
-      password: password ?? opened.current?.password,
+      password: typed.current?.password ?? password,
       onProgress: (p: Events['progress']) => live && setState((s) => ({ ...s, progress: p })),
       signal: giveUp.signal,
     }
@@ -97,15 +98,16 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
     }
     const opening = askRef.current ? openAsking(src, params, asking) : DocumentClient.open(src, params).then((client) => ({ client, password }))
     opening.then(
-      ({ client: c, password }) => {
+      ({ client: c, password: fits }) => {
         if (!live) return c.destroy()
-        opened.current = { src, password }
+        typed.current = fits === undefined || fits === password ? null : { src, option: password, password: fits }
         show(c)
         c.on('progress', (p) => live && shown.current === c && setState((s) => ({ ...s, progress: p })))
         setState((s) => ({ ...s, client: c, loading: false }))
       },
       (e: Error) => {
         if (!live) return
+        typed.current = null
         show(null)
         setState({ client: null, error: e, loading: false, progress: null })
       },

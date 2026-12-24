@@ -32,6 +32,8 @@ export interface AgileOptions {
   passwordKeyBits?: number
   spinCount?: number
   saltSize?: number
+  /** bytes of the HMAC's key: the hash's, as Office writes it; the spec says the salt's */
+  hmacKeySize?: number
   /** without the integrity element, which the schema lets be left out */
   integrity?: boolean
   /** changes the descriptor (its XML) before it is written: a damaged or hostile one */
@@ -53,7 +55,7 @@ export function encryptAgile(pkg: Bytes, password: string, opts: AgileOptions = 
   for (let i = 0; i * 4096 < pkg.length; i++) segments.push(aes('cbc', key, iv(u32(i)), padded(pkg.subarray(i * 4096, (i + 1) * 4096), 0xaa)))
   const stream = sized(pkg.length, cat(...segments))
 
-  const hmacKey = new Uint8Array(randomBytes(hashSize))
+  const hmacKey = new Uint8Array(randomBytes(opts.hmacKeySize ?? hashSize))
   const mac = new Uint8Array(createHmac(algo, hmacKey).update(stream).digest())
   const hmac = (block: number[], v: Bytes) => b64(aes('cbc', key, iv(Uint8Array.from(block)), padded(v)))
 

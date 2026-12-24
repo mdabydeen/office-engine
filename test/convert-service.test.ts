@@ -1108,6 +1108,17 @@ describe('protected files', () => {
     expect(await inAddress.text()).toContain('not in the address')
   })
 
+  test('the service takes an empty password as one, and refuses a longer one than any program takes', async () => {
+    const empty = encryptAgile(S('sample.docx'), '', { spinCount: 1000 })
+    expect((await post('/convert', form([['plan.docx', empty]], { to: 'md', password: '' }))).status).toBe(200)
+    expect((await post('/convert', form([['plan.docx', empty]], { to: 'md' }))).status).toBe(422)
+    for (const path of ['/convert', '/forms/libreoffice/convert']) {
+      const long = await post(path, form([['plan.docx', locked]], { password: 'x'.repeat(1025) }))
+      expect(long.status).toBe(400)
+      expect(await long.text()).toContain('password is too long')
+    }
+  })
+
   test('the command reads it from a file', () => {
     const dir = mkdtempSync(`${tmpdir()}/office-convert-`)
     try {

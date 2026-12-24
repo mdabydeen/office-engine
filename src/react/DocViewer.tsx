@@ -421,9 +421,11 @@ function Viewer(props: DocViewerProps) {
   useEffect(() => {
     if (client) onLoadRef.current?.(client)
   }, [client])
+  // once per error, for the same reason: a new `onError` that comes with another file is not told of the last one's
+  const onErrorRef = useLatest(onError)
   useEffect(() => {
-    if (error) onError?.(error)
-  }, [error, onError])
+    if (error) onErrorRef.current?.(error)
+  }, [error, onErrorRef])
 
   // a converted file (CSV → xlsx…) starts unsaved
   const openedDirty = useRef(false)
@@ -443,10 +445,15 @@ function Viewer(props: DocViewerProps) {
     changeDirty(!!client && openedDirty.current)
     if (client) openedDirty.current = false
   }, [client, changeDirty])
+  /** counts the edits, over every document shown: one made while another file is opened is seen by it */
+  const edits = useRef(0)
   const setDirty = useCallback(
     (d: boolean) => {
       if (!saveSession.live) return
-      if (d) saveSession.revision++
+      if (d) {
+        saveSession.revision++
+        edits.current++
+      }
       changeDirty(d)
     },
     [changeDirty, saveSession],
@@ -475,7 +482,7 @@ function Viewer(props: DocViewerProps) {
   // saving without onSave means downloading (a PDF file has nothing to save: it is downloaded as it is)
   const canSave = allowSave && (!!onSave || allowDownload) && !isPdf
   /** the protected document whose saved file was said to have no password */
-  const toldUnprotected = useRef<DocumentClient | null>(null)
+  const [toldUnprotected] = useState(() => new WeakSet<DocumentClient>())
   const saveFile = useCallback(async (original = false) => {
     if (!client || !saveSession.live || saveSession.saving || !(original ? allowDownload : canSave)) return
     saveSession.saving = true
@@ -499,8 +506,8 @@ function Viewer(props: DocViewerProps) {
       else download(blob, original ? fileName : saveName)
       if (saveSession.live && saveSession.revision === revision && (!original || !onSave)) setDirty(false)
       // said once for each document: a host may save after every change
-      if (saveSession.live && client.info?.encrypted && toldUnprotected.current !== client) {
-        toldUnprotected.current = client
+      if (saveSession.live && client.info?.encrypted && !toldUnprotected.has(client)) {
+        toldUnprotected.add(client)
         setToast(tRef.current.password.savedWithout)
       }
     } catch (e) {
@@ -512,7 +519,7 @@ function Viewer(props: DocViewerProps) {
       saveSession.saving = false
       if (saveSession.live) setSaving(false)
     }
-  }, [client, saveSession, canSave, allowDownload, onSave, fileName, saveName, saveFormat, sourceText, setDirty, onError, isCode, codeLang, tRef])
+  }, [client, saveSession, canSave, allowDownload, onSave, fileName, saveName, saveFormat, sourceText, setDirty, onError, isCode, codeLang, tRef, toldUnprotected])
   const save = useCallback(() => saveFile(), [saveFile])
   // an edit in the document: its source (Markdown / HTML) is built again when shown or saved
   const setDocDirty = useCallback(
@@ -532,6 +539,7 @@ function Viewer(props: DocViewerProps) {
 
   const editSource = (text: string) => {
     setCode(text)
+    edits.current++
     if (!sourceEdited.current) setDirty(true)
     sourceEdited.current = true
     lastEdit.current = 'source'
@@ -676,17 +684,22 @@ function Viewer(props: DocViewerProps) {
       }),
     open: (file) =>
       replace(t.bar.replaceOpen(file.name), () => {
+        // The document stays in use until the file is open (a password may be asked for, and take its time to check):
+        // edits made meanwhile are not those that were agreed to be lost, so they are asked about too.
+        const agreed = edits.current
+        const showUnlessEdited = (doc: Imported) =>
+          dirtyNow.current && edits.current !== agreed ? setConfirm({ message: t.bar.replaceOpen(file.name), run: () => show(doc) }) : show(doc)
         importFile(file, t.file.unsupported)
           .then(async (doc) => {
             // Unsaved changes go with the document shown: not for a file that does not open (a damaged one, a
             // protected one), of which the error would be all that is left. It is opened once to see, then shown.
-            if (!dirty) return show(doc)
+            if (!dirty) return showUnlessEdited(doc)
             trial.current?.abort()
             const { signal } = (trial.current = new AbortController())
             try {
               const { client, password } = await openAsking(doc.src, { name: doc.name, worker, signal }, askPassword)
               client.destroy()
-              if (!signal.aborted) show({ ...doc, password })
+              if (!signal.aborted) showUnlessEdited({ ...doc, password })
             } catch (e) {
               if (!signal.aborted) throw e
             }

@@ -11,9 +11,9 @@
  *   &chrome=1: the host-placed controls (ZoomBar, StatusText, FormatBar, OfficeUIProvider, OutlineList, SheetTabs) in `#host-chrome`
  *   pdf.js for PDF files: imported, its worker set (default); &pdfjs=url: the address of its module file; &pdfjs=0: none
  */
-import { StrictMode, useState } from 'react'
-import { createRoot } from 'react-dom/client'
-import { createViewerController, useViewerState, DocViewer, FormatBar, OfficeUIProvider, OutlineList, SheetTabs, StatusText, useThemeRoot, ZoomBar, type DocViewerProps, type FileMenuItem, type UIComponents, type ViewerController } from '../../src'
+import { StrictMode, useEffect, useState } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { createViewerController, useDocument, useViewerState, type OpenOptions, DocViewer, FormatBar, OfficeUIProvider, OutlineList, SheetTabs, StatusText, useThemeRoot, ZoomBar, type DocViewerProps, type FileMenuItem, type UIComponents, type ViewerController } from '../../src'
 import { de } from '../../src/locales/de'
 import pdfjsUrl from 'pdfjs-dist/build/pdf.min.mjs?url'
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
@@ -27,6 +27,8 @@ declare global {
     __german: typeof de
     __ctl: ViewerController
     __overlap: (phase: number, props?: Partial<DocViewerProps>) => void
+    /** `useDocument` on its own, as a host with a view of its own has it: each document and error is an event 'hook' */
+    __hook: (src: string, options: OpenOptions) => void
     /** the fixture's pdf.js, for tests that read a PDF file themselves */
     __pdfjs: () => Promise<typeof import('pdfjs-dist')>
   }
@@ -188,6 +190,16 @@ function App() {
     {phase > 0 && phase < 3 && <DocViewer key="new" {...props} {...nextProps} />}
   </>
 }
+
+function HookHost({ src, options }: { src: string; options: OpenOptions }) {
+  const { client, error } = useDocument(src, options)
+  useEffect(() => {
+    if (client || error) log({ type: 'hook', kind: client?.kind, code: (error as { code?: string } | null)?.code })
+  }, [client, error])
+  return null
+}
+let hookRoot: Root | undefined
+window.__hook = (src, options) => (hookRoot ??= createRoot(document.createElement('div'))).render(<HookHost src={src} options={options} />)
 
 function HostChrome() {
   const root = useThemeRoot(undefined, undefined, { host: true })

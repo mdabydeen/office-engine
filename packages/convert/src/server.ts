@@ -113,12 +113,15 @@ export function createHandler(converter: Converter, opts: ServiceOptions = {}): 
       const range = fields.get(rangeField)?.trim()
       const slides = range ? pageRanges(range) : undefined
       if (slides === null) throw new HttpError(400, `${rangeField} “${range}” is not a list of pages such as 1-3,5`)
+      // (every file's conversion gets a copy of it, so its length counts; an empty one is a password too)
+      const password = fields.get('password')
+      if (password !== undefined && password.length > MAX_PASSWORD) throw new HttpError(400, `The password is too long: at most ${MAX_PASSWORD} characters`)
       const options: ConvertOptions = {
         ...(to ? { to: to as Target } : {}),
         ...(fields.get('sheet') ? { sheet: fields.get('sheet')! } : {}),
         ...(fields.get('encoding') ? { encoding: fields.get('encoding')! } : {}),
         ...(fields.get('language') ? { language: fields.get('language')! } : {}),
-        ...(fields.get('password') ? { password: fields.get('password')! } : {}),
+        ...(password !== undefined ? { password } : {}),
         ...(slides ? { slides } : {}),
         ...((gotenberg ? flag(fields, 'exportHiddenSlides') : /^(true|1|yes)$/i.test(fields.get('hidden')?.trim() ?? '')) ? { hidden: true } : {}),
         ...notesOf(gotenberg, fields),
@@ -156,6 +159,9 @@ interface Upload {
   /** the form field it came in (none for a body sent as the file) */
   field?: string
 }
+
+/** characters of a password: Office takes 255 ([MS-OFFCRYPTO] 2.3.4.7), other programs may take more */
+const MAX_PASSWORD = 1024
 
 /**
  * Gotenberg's fields that change what the PDF shows or what it claims to be, done by LibreOffice or its PDF engines,
