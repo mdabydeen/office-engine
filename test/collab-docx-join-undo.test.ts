@@ -284,6 +284,19 @@ describe('collab docx: joins made at the same time, undone', () => {
     })
   })
 
+  test('a table put in, the paragraph before it split by the other: undo finds nothing to take away, redo puts nothing in twice', async () => {
+    await pair(FOUR, async (a, b) => {
+      a.ed.input.lastSel = at(3, 3)
+      a.ed.insertTable(1, 1)
+      await settle([a, b])
+      expect(said(a.st.blocks)).toEqual(['Alpha', 'Beta', 'Gamma', 'End', '[]', ''])
+      opEnter(b.ed, at(3, 1))
+      await settle([a, b])
+      await follow(a, b, 'aA')
+      await same([a, b], ['Alpha', 'Beta', 'Gamma', 'E', 'nd', '[]', ''])
+    })
+  })
+
   test('a bookmark and a comment in the paragraph both joined: each is in the files once', async () => {
     const beta = '<w:p><w:r><w:t>Be</w:t></w:r><w:bookmarkStart w:id="7" w:name="mark"/><w:r><w:t>ta</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p>'
     await pair(para('Alpha') + beta + para('Gamma') + para('End'), async (a, b) => {

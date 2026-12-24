@@ -1030,9 +1030,9 @@ export class DocxEditor implements RichHost<Paragraph> {
    * it to the one before it, and their join kept its id. It is not put in a second time (two paragraphs of one id are one
    * to the engine: the text of one was missing in the file, or it was written as a part of the other): the one that is
    * there is that paragraph as the collaborator left it, what is missing in it is what they deleted. It stays, it is
-   * `held`, and `list` comes back without it. Only when their join is known to have had all of its text: lines we pasted
-   * in it that had not reached them are nowhere else (that the same characters stand somewhere says nothing), so it comes
-   * back as a new paragraph then. `all`: `list` with those it goes without.
+   * `held`, and `list` comes back without it. Not when their join is not known to have had all of its text: lines we
+   * pasted in it that had not reached them are nowhere else (that the same characters stand somewhere says nothing), so
+   * it comes back as a new paragraph then. `all`: `list` with those it goes without.
    */
   private coming<T extends Block>(e: Entry, list: T[], here: Block[]): Coming<T> {
     // (no collaborator edited anything since: nothing of it can be there)
@@ -1046,8 +1046,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const held = new Set<Block>()
     const left = new Set<Block>()
     for (const [b, now] of standing) {
-      const back = b.t === 'p' ? this.back.get(b.pid!) : undefined
-      if (b.t === 'p' && !(back && back.t > made && back.lost <= made)) {
+      // (one that never went, the undo did not find it where the entry had it, has no record: it is the one that is there)
+      if (b.t === 'p' && (this.back.get(b.pid!)?.lost ?? 0) > made) {
         if (!fresh.has(b.pid!)) fresh.set(b.pid!, this.nextPid++)
         continue
       }
