@@ -80,6 +80,22 @@ const custom = (xml: string) => `<w:customXml w:element="e"><w:customXmlPr><w:at
 const mark = (n: number) => `<w:bookmarkStart w:id="${n}" w:name="b${n}"/><w:bookmarkEnd w:id="${n}"/>`
 const T = (...cells: string[]) => table(cells.map((c) => [c]))
 
+/** the prefixes used where nothing declares them (w: is the document's, xml: is always) */
+function undeclared(xml: string): string[] {
+  const out: string[] = []
+  const open = [new Set(['w', 'xml', 'xmlns'])]
+  for (const [, end, name, attrs, self] of xml.matchAll(/<(\/?)([\w:]+)((?:\s+[\w:]+="[^"]*")*)\s*(\/?)>/g)) {
+    if (end) {
+      open.pop()
+      continue
+    }
+    const known = new Set([...open.at(-1)!, ...[...attrs.matchAll(/\sxmlns:(\w+)=/g)].map((m) => m[1])])
+    for (const [, p] of ` ${name}${attrs}`.matchAll(/\s(\w+):\w+/g)) if (!known.has(p)) out.push(`${p}: in <${name}>`)
+    if (!self) open.push(known)
+  }
+  return out
+}
+
 describe('a table beside paragraphs in a content control (#140)', () => {
   const src = () => bareDocx(para('One') + control(para('In') + T('t') + para('Out')) + para('Two'))
 
@@ -222,6 +238,36 @@ describe('what else shares the item with the table', () => {
     expect(await check(x)).toBe('One****{** In}Two')
   })
 
+  test('a comment or a processing instruction is no block: the control a deleted table leaves empty goes', async () => {
+    const x = await editor(await bareDocx(para('One') + control('<!--c-->' + T('t') + '<?p i?>') + control(control(T('u')) + '<!--c-->' + mark(1)) + control('<!--c-->' + para('In') + T('v'))))
+    op(x, 3, 'rowBelow')
+    op(x, 2, 'delTable')
+    op(x, 1, 'delTable')
+    expect(await check(x)).toBe('One**{In[v]}')
+    expect(await bodyOf(await x.client.call('save'))).toContain('<!--c--><w:p>')
+  })
+
+  test('what is taken out of an element keeps the namespaces declared there', async () => {
+    const ns = (p: string) => ` xmlns:${p}="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`
+    const other = ' xmlns:v1="urn:v1"'
+    const as = (p: string, xml: string) => xml.replaceAll('w:', `${p}:`)
+    // (z: declared on both, the inner one counts; y: on w:sdtContent; v1: used by an attribute alone; q: by nothing)
+    const held = control(as('z', mark(1)) + as('y', mark(2)).replace(' y:name', ' v1:n="1" y:name') + T('t'))
+      .replace('<w:sdt>', `<w:sdt${ns('z')}${other} xmlns:q="urn:q">`)
+      .replace('<w:sdtContent>', `<w:sdtContent${ns('y')}>`)
+    const outer = custom(held + mark(3)).replace('<w:customXml ', '<w:customXml xmlns:z="urn:other" ')
+    const cell = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc${ns('y')}><w:tcPr/>${control(para('x') + as('z', T('n')).replace('<z:tcPr', '<y:tcPr').replace('</z:tcPr', '</y:tcPr')).replace('<w:sdt>', `<w:sdt${ns('z')}>`)}${para('y')}</w:tc></w:tr></w:tbl>`
+    const x = await editor(await bareDocx(para('One') + outer + cell))
+    op(x, 2, 'rowBelow')
+    op(x, 1, 'delTable')
+    await check(x)
+    const body = await bodyOf(await x.client.call('save'))
+    expect(undeclared(body)).toEqual([])
+    expect(body).toContain(`<z:bookmarkStart${ns('z')} z:id="1" z:name="b1"/><z:bookmarkEnd${ns('z')} z:id="1"/>`)
+    expect(body).toContain(`<y:bookmarkStart${other}${ns('y')} y:id="2" v1:n="1" y:name="b2"/><y:bookmarkEnd${ns('y')} y:id="2"/>${mark(3)}`)
+    expect(body).toMatch(/<z:tbl xmlns:/)
+  })
+
   test('a table with nothing in its cells, and one an unknown reader takes otherwise', async () => {
     const none = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc/></w:tr></w:tbl>'
     const alt = (xml: string) => `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" Requires="wps">${xml}</mc:Choice><mc:Fallback>${T('old')}</mc:Fallback></mc:AlternateContent>`
@@ -276,6 +322,57 @@ test('a list that runs through the control and its tables keeps its numbers', as
   await check(x)
   expect(order(x.st.blocks)).toBe(all)
 })
+
+test('comment marks taken out of a control keep the namespaces declared there, written again too', async () => {
+  const comments = wordPart('comments', '<w:comment w:id="3" w:author="A"><w:p><w:r><w:t>note</w:t></w:r></w:p></w:comment>')
+  const ref = '<w:r><w:commentReference w:id="3"/></w:r>'
+  const held = control('<z:commentRangeStart z:id="3"/>' + T('t') + '<z:commentRangeEnd z:id="3"/>').replace('<w:sdt>', '<w:sdt xmlns:z="http://schemas.openxmlformats.org/wordprocessingml/2006/main">')
+  // (two references: the marks are not those of one range as the file has it, the save writes them again)
+  for (const refs of [ref, ref + ref]) {
+    const x = await editor(await bareDocx(held + `<w:p>${refs}</w:p>` + para('Two'), part('comments', comments)))
+    op(x, 0, 'delTable')
+    await check(x)
+    const body = await bodyOf(await x.client.call('save'))
+    expect(body.match(/<z:commentRange/g)).toHaveLength(2)
+    expect(undeclared(body)).toEqual([])
+  }
+})
+
+test('a document streamed again: its tables have the numbers they had, and are saved', async () => {
+  const none = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc/></w:tr></w:tbl>'
+  const x = await editor(await bareDocx(para('One') + T('a') + control(para('In') + none + T('b') + para('Out')) + para('Two')))
+  const items = () => x.st.blocks.flatMap((b) => (b.t === 'tbl' ? [b.item] : []))
+  const was = items()
+  // (once cut off on the way, once whole)
+  x.st.blocks.length = 0
+  await Promise.allSettled([x.client.call('docx.start'), x.client.call('docx.start')])
+  x.st.blocks.length = 0
+  await x.client.call('docx.start')
+  expect(items()).toEqual(was)
+  op(x, 1, 'rowBelow')
+  op(x, 4, 'delTable')
+  opInsert(x.ed, at(2, 0), 'x')
+  expect(await check(x)).toBe('One[a]{xIn[]Out}Two')
+  expect(order(x.st.blocks)).toBe('One [a;] xIn [] Out Two')
+})
+
+test('many tables of one control deleted: the time a save takes grows as the file does', async () => {
+  const save = async (n: number) => {
+    const x = await editor(await bareDocx(control(T('t').repeat(n) + para('after'))))
+    for (const b of x.st.blocks) if (b.t === 'tbl') await x.client.call('docx.table', { item: b.item, tid: -1, spec: null, want: [] })
+    let best = Infinity
+    for (let i = 0; i < 3; i++) {
+      const from = performance.now()
+      const saved = await x.client.call('save')
+      best = Math.min(best, performance.now() - from)
+      if (!i) expect(shape(await bodyOf(saved))).toBe('{after}')
+    }
+    return best
+  }
+  await save(500)
+  // (8 times the tables: 64 times the time were each looked for among all)
+  expect(await save(8000)).toBeLessThan(15 * (await save(1000)) + 50)
+}, 60_000)
 
 test('a tracked change and a comment range across the table stay', async () => {
   const ins = '<w:p><w:ins w:id="7" w:author="A"><w:r><w:t>In</w:t></w:r></w:ins></w:p>'

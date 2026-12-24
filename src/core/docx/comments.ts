@@ -182,8 +182,8 @@ export interface FixResult {
  * their look.
  */
 export function fixCommentMarks(xml: string, store: DocxComments, num: (id: string) => number): FixResult {
-  /** `root`: the thread of a root's own mark; `own`: the comment a mark is of (a reply's too), `thread` its thread */
-  type Tok = { at: number; end: number; kind: 's' | 'e' | 'r'; root?: string; W: string; rest?: string; own?: string; thread?: string }
+  /** `root`: the thread of a root's own mark; `ns`: the namespaces declared on a range mark; `own`: the comment a mark is of (a reply's too), `thread` its thread */
+  type Tok = { at: number; end: number; kind: 's' | 'e' | 'r'; root?: string; W: string; ns: string; rest?: string; own?: string; thread?: string }
   const toks: Tok[] = []
   /** a reference run without its reference, when it holds anything else (text, a tab, a picture): that stays */
   const restOf = (run: string, W: string): string | undefined => {
@@ -210,8 +210,8 @@ export function fixCommentMarks(xml: string, store: DocxComments, num: (id: stri
     const own = v !== undefined && /^\d+$/.test(v) ? store.byNum.get(Number(v)) : undefined
     const c = own !== undefined ? store.get(own) : undefined
     const mark = { at: m.index, end: m.index + m[0].length, root: rootOf(v), own: c ? own : undefined, thread: c ? (c.parent ?? own) : undefined }
-    if (m[2]) toks.push({ ...mark, kind: m[2] === 'commentRangeStart' ? 's' : 'e', W: m[1] ?? '' })
-    else toks.push({ ...mark, kind: 'r', W: m[4] ?? '', rest: restOf(m[0], m[4] ?? '') })
+    if (m[2]) toks.push({ ...mark, kind: m[2] === 'commentRangeStart' ? 's' : 'e', W: m[1] ?? '', ns: (m[3].match(/\sxmlns(?::[^\s=]+)?\s*=\s*(?:"[^"]*"|'[^']*')/g) ?? []).join('') })
+    else toks.push({ ...mark, kind: 'r', W: m[4] ?? '', ns: '', rest: restOf(m[0], m[4] ?? '') })
   }
   if (!toks.length) return { xml, found: new Set() }
   const first = new Map<string, Tok>()
@@ -257,12 +257,12 @@ export function fixCommentMarks(xml: string, store: DocxComments, num: (id: stri
     if (t.rest) out.push(t.rest)
     const ids = t.root ? thread.get(t.root) : undefined
     if (!ids || !t.root) continue
-    const W = t.W
-    if (t.kind === 's' && first.get(t.root) === t) out.push(ids.map((id) => `<${W}commentRangeStart ${W}id="${num(id)}"/>`).join(''))
+    const { W, ns } = t
+    if (t.kind === 's' && first.get(t.root) === t) out.push(ids.map((id) => `<${W}commentRangeStart${ns} ${W}id="${num(id)}"/>`).join(''))
     if (t.kind === 'e' && lastE.get(t.root) === t) {
-      out.push(ids.map((id) => `<${W}commentRangeEnd ${W}id="${num(id)}"/>`).join(''))
+      out.push(ids.map((id) => `<${W}commentRangeEnd${ns} ${W}id="${num(id)}"/>`).join(''))
       // no reference anywhere: it follows the end
-      if (!lastR.has(t.root)) out.push(ids.map((id) => refRun(W, num(id))).join(''))
+      if (!lastR.has(t.root)) out.push(ids.map((id) => refRun(W, num(id), ns)).join(''))
     }
     if (t.kind === 'r' && lastR.get(t.root) === t) out.push(ids.map((id) => refRun(W, num(id))).join(''))
   }
@@ -270,7 +270,7 @@ export function fixCommentMarks(xml: string, store: DocxComments, num: (id: stri
   return { xml: out.join(''), found }
 }
 
-const refRun = (W: string, n: number) => `<${W}r><${W}commentReference ${W}id="${n}"/></${W}r>`
+const refRun = (W: string, n: number, ns = '') => `<${W}r${ns}><${W}commentReference ${W}id="${n}"/></${W}r>`
 
 /** the start / end marks and reference run a generated paragraph puts around its part of a thread's range */
 export const markStart = (W: string, id: string) => `<${W}commentRangeStart ${W}id="cm:${id}"/>`

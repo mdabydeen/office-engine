@@ -1342,36 +1342,63 @@ function parentsOf(nodes: RChild[], parent?: RNode, into = new Map<RNode, RNode>
   return into
 }
 
-/** how many blocks an element around blocks holds (XML put in counts as one) */
-const blocksIn = (n: RNode): number =>
-  n.c.reduce((sum, c) => sum + (!isNode(c) ? +!!c.trim() : NO_BLOCKS.has(local(c.q)) ? 0 : BLOCK_WRAPS.has(local(c.q)) ? blocksIn(c) : 1), 0)
+/** whether it is a block or holds one: not a mark, a comment or space (XML put in for a paragraph or a table is) */
+const hasBlock = (c: RChild): boolean =>
+  isNode(c) ? !NO_BLOCKS.has(local(c.q)) && (!BLOCK_WRAPS.has(local(c.q)) || c.c.some(hasBlock)) : !!c.trim() && !/^<(?:!--|\?)/.test(c)
+
+/** `n`, taken out of `from`: with the namespaces it uses that are declared there */
+function takenOut(n: RNode, from: RNode): RNode {
+  let xml: string | undefined
+  let add = ''
+  for (const [decl, name] of from.a.matchAll(/([^\s=]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)) {
+    if (!/^xmlns(?::|$)/.test(name) || getAttr(n, name) !== undefined) continue
+    xml ??= serialize(n)
+    // (a prefix is also used in values: mc:Ignorable, Requires)
+    if ((name === 'xmlns' ? /<[^\s:/>!?]+[\s/>]/ : new RegExp(`[<\\s"']${name.slice(6)}[:\\s"']`)).test(xml)) add += ` ${decl}`
+  }
+  n.a = add + n.a
+  return n
+}
 
 /** a table of the file as it is, with the content controls that hold it alone */
 function withControls(table: RNode, parents: Map<RNode, RNode>): string {
   let n = table
-  for (let p = parents.get(n); p && BLOCK_WRAPS.has(local(p.q)) && blocksIn(p) === 1; p = parents.get(p)) n = p
+  let p = parents.get(n)
+  for (; p && BLOCK_WRAPS.has(local(p.q)) && p.c.every((c) => c === n || !hasBlock(c)); p = parents.get(p)) n = p
+  for (; p; p = parents.get(p)) takenOut(n, p)
   return serialize(n)
 }
 
+/** the bookmarks and other marks between the blocks of an element, taken out of it */
+const marksOf = (n: RNode): RNode[] =>
+  kidsOf(n)
+    .flatMap((c) => (BLOCK_WRAPS.has(local(c.q)) ? marksOf(c) : START_MARKS.has(local(c.q)) || END_MARKS.has(local(c.q)) ? [c] : []))
+    .map((c) => takenOut(c, n))
+
 /**
- * Puts the tables of a body item (`nodes`) that the editor regenerated or deleted in their places: `xml` has what each
- * is written as ('': deleted; undefined: as the file has it). What else the item holds stays, the content controls
- * around them too. A control (or the like) that a deleted table leaves with no block in it goes with the table: the
- * bookmarks and other marks in it stay, without it.
+ * The content of a body item (`nodes`) with the tables that the editor regenerated or deleted in their places: `xml`
+ * has what each is written as ('': deleted; undefined: as the file has it). What else the item holds stays, the
+ * content controls around them too. A control (or the like) that a deleted table leaves with no block in it goes with
+ * the table: the bookmarks and other marks in it stay, without it.
  */
-function putTables(nodes: RChild[], tables: ParaLoc[], xml: (string | undefined)[]) {
-  const gone = tables.filter((_, nth) => xml[nth] === '').map((t) => t.node)
-  const parents = gone.length ? parentsOf(nodes) : new Map<RNode, RNode>()
-  tables.forEach((t, nth) => (t.list[t.index] = xml[nth] ?? t.node))
-  const marks = (n: RNode): RNode[] => kidsOf(n).flatMap((c) => (BLOCK_WRAPS.has(local(c.q)) ? marks(c) : START_MARKS.has(local(c.q)) || END_MARKS.has(local(c.q)) ? [c] : []))
-  for (const t of gone)
-    // (an mc:AlternateContent whose branch read here is empty goes whole: its others are the same content, for other readers)
-    for (let n = parents.get(t); n && (!blocksIn(n) || local(n.q) === 'AlternateContent'); n = parents.get(n)) {
-      const list = parents.get(n)?.c ?? nodes
-      const i = list.indexOf(n)
-      if (i < 0) break
-      list.splice(i, 1, ...marks(n))
-    }
+function putTables(nodes: RChild[], tables: ParaLoc[], xml: (string | undefined)[]): RChild[] {
+  const parents = xml.includes('') ? parentsOf(nodes) : new Map<RNode, RNode>()
+  /** the elements around the deleted tables */
+  const around = new Set<RNode>()
+  tables.forEach((t, nth) => {
+    t.list[t.index] = xml[nth] ?? t.node
+    if (xml[nth] === '') for (let n = parents.get(t.node); n && !around.has(n); n = parents.get(n)) around.add(n)
+  })
+  const isAround = (c: RChild): c is RNode => isNode(c) && around.has(c)
+  // from the inside out, each once
+  const pruned = (list: RChild[]): RChild[] =>
+    list.flatMap((c): RChild[] => {
+      if (!isAround(c)) return [c]
+      c.c = pruned(c.c)
+      // (an mc:AlternateContent whose branch read here is empty goes whole: its others are the same content, for other readers)
+      return (local(c.q) === 'AlternateContent' ? c.c.some(isAround) : c.c.some(hasBlock)) ? [c] : marksOf(c)
+    })
+  return around.size ? pruned(nodes) : nodes
 }
 
 /** the tables among blocks (not those inside them), in the order the reader gives them */
@@ -1410,6 +1437,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
       : `<${W}tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<${W}${b} ${val}="single" ${W}sz="4" ${W}space="0" ${W}color="auto"/>`).join('')}</${W}tblBorders>`
     tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${borders}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
   }
+  /** the cells of the file that hold tables, each read once */
+  const read = new Map<string, { tables: ParaLoc[]; parents: Map<RNode, RNode> }>()
   const grid = `<${W}tblGrid>${spec.cols.map((w) => `<${W}gridCol ${W}w="${Math.round(w * 20)}"/>`).join('')}</${W}tblGrid>`
   const firstTcPr = rows.length ? kidOf(rawCells(rows[0])[0], 'tcPr') : undefined
   const nCols = spec.cols.length
@@ -1459,9 +1488,14 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
         let xml = ''
         for (const t of cell.tables ?? []) {
           if (last ? t.at < at : t.at !== at) continue
-          const held = rawCells(rows[t.src[0]] ?? ({ c: [] } as unknown as RNode))[t.src[1]]?.c ?? []
-          const node = rawTables(held)[t.src[2]]?.node
-          if (node) xml += withControls(node, parentsOf(held))
+          const key = `${t.src[0]}:${t.src[1]}`
+          let held = read.get(key)
+          if (!held) {
+            const tc = rawCells(rows[t.src[0]] ?? ({ c: [] } as unknown as RNode))[t.src[1]]
+            read.set(key, (held = { tables: rawTables(tc?.c ?? []), parents: parentsOf(tc ? [tc] : []) }))
+          }
+          const node = held.tables[t.src[2]]?.node
+          if (node) xml += withControls(node, held.parents)
         }
         return xml
       }
@@ -1807,11 +1841,14 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
       out.push(doc.items[i])
       continue
     }
-    const nodes = parseRaw(doc.items[i])
+    let nodes = parseRaw(doc.items[i])
     const locs = regenerated.length ? rawTables(nodes) : []
     const paras = collectParasRaw(nodes)
+    let next = 0
     for (let o = 0; o < paras.length; o++) {
-      if (regenerated.some((t) => o >= t.from && o < t.to)) continue
+      // (the paragraphs of a regenerated table are written with it)
+      while (next < regenerated.length && o >= regenerated[next].to) next++
+      if (next < regenerated.length && o >= regenerated[next].from) continue
       const own = doc.ordPid.get(`${i}:${o}`)
       const g = doc.groups.get(`${i}:${o}`) ?? (own !== undefined && regen.has(own) ? [own] : undefined)
       if (!g) continue
@@ -1823,7 +1860,7 @@ async function bodyXml(doc: DocxDocument): Promise<string | undefined> {
     if (regenerated.length) {
       const xml: (string | undefined)[] = []
       for (const t of tables) xml.push(doc.itemXml.has(t.id) ? await fill(doc.itemXml.get(t.id)!) : undefined)
-      putTables(nodes, locs, xml)
+      nodes = putTables(nodes, locs, xml)
     }
     out.push(serialize(nodes))
   }

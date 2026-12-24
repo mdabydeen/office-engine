@@ -1627,6 +1627,9 @@ export class DocxDocument {
     let held = true
     const onItem = (index: number, els: XEl[]) => {
       item = index
+      // (read again when the document is streamed a second time)
+      this.itemParas.delete(index)
+      this.tables.delete(index)
       ords = collectParas(els)
       for (const el of els) {
         if (el.n === 'sectPr') {
