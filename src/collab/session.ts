@@ -54,6 +54,12 @@ export interface Adapter<Op> {
   pessimistic?(op: Op): boolean
   /** whether remote ops interact with pending local ones (default: true → rebase) */
   conflicts?(pending: Op[], remote: Op[]): boolean
+  /**
+   * `ops`, a batch of another client as it is about to be applied, were made without having seen `prior`, the ops of
+   * others sequenced before them (they are transformed against them already). `late`: the batch was sent as soon as the
+   * client's one before was sequenced, its ops may have been made before that: without having seen what came just before
+   */
+  merged?(ops: Op[], prior: Op[], late: boolean): void
   /** after a remote batch / rebase was applied (views refresh here) */
   settled?(): void
   /**
@@ -509,11 +515,17 @@ export class CollabSession<Op = unknown> {
       this.fail('Operation is too old to merge; reopen the document')
       return null
     }
+    const prior: Op[] = []
+    let late = false
     for (const e of this.log) {
+      if (e.seq === b.base) late = e.site === b.site
       if (e.seq <= b.base || e.site === b.site) continue
       ops = this.over(ops, e.ops)
+      prior.push(...e.ops)
     }
-    return ops.filter(notNull)
+    const out = ops.filter(notNull)
+    if (prior.length) this.adapter.merged?.(out, prior, late)
+    return out
   }
 
   /**

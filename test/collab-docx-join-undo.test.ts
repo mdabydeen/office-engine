@@ -82,6 +82,9 @@ async function same(cs: Copy[], want: string[], order = true) {
 const at = (a: number, o: number, b = a, p = o): Sel => ({ a: { pa: String(a), o }, f: { pa: String(b), o: p } })
 const FOUR = ['Alpha', 'Beta', 'Gamma', 'End'].map((t) => para(t)).join('')
 
+const line = (t: string) => [{ t: 'text', text: t } as unknown as RRun]
+const CUT = (a: string, b: string) => `<w:p><w:r><w:t>${a}</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>${b}</w:t></w:r></w:p>`
+
 /** two editors on `body`, settled */
 async function pair(body: string, run: (a: Copy, b: Copy, hub: CollabHub, src: Blob) => Promise<void>, lag = 0) {
   const hub = new CollabHub()
@@ -197,7 +200,6 @@ describe('collab docx: joins made at the same time, undone', () => {
 
   test('lines pasted in the paragraph before the join, which the other never saw: they come back in a paragraph with an id of its own', async () => {
     await pair(FOUR, async (a, b) => {
-      const line = (t: string) => [{ t: 'text', text: t } as unknown as RRun]
       const ann = () => {
         opInsertRuns(a.ed, at(1, 2), [line('one'), line('two')])
         opBackspace(a.ed, at(1, 0))
@@ -214,6 +216,58 @@ describe('collab docx: joins made at the same time, undone', () => {
       await same([a, b], ['Alpha', '>BeNEWone', 'twota', 'Bamma', 'End'])
       await follow(a, b, 'ab')
       await same([a, b], back)
+    })
+  })
+
+  // (`m` stands in Gamma too: that the characters are in the document says nothing about the text that was pasted)
+  for (const text of ['one', 'm', 'amma'])
+    test(`"${text}" and a line pasted at the end of the paragraph before the join: the undo has it, redo and undo go back and forth`, async () => {
+      await pair(FOUR, async (a, b) => {
+        const ann = () => {
+          opInsertRuns(a.ed, at(1, 4), [line(text), line('two')])
+          opBackspace(a.ed, at(1, 0))
+        }
+        await race(a, b, ann, () => opDelete(b.ed, at(1, 1, 2, 1)))
+        const both = [`AlphaBeta${text}`, 'two', 'Bamma', 'End']
+        const back = ['Alpha', `Beta${text}`, 'two', 'Bamma', 'End']
+        await same([a, b], both)
+        for (const [step, want] of [['a', back], ['A', both], ['a', back]] as const) {
+          await follow(a, b, step)
+          await same([a, b], want)
+        }
+        // (the paragraph the collaborator has keeps its id, ours has a new one)
+        expect((a.st.blocks[3] as { pid?: number }).pid).toBe(2)
+      })
+    })
+
+  test('lines pasted before the join, the other join on its way behind an edit of theirs: they are not lost', async () => {
+    await pair(FOUR, async (a, b) => {
+      // Bob's join waits for his typing to come back: when it is sent it says it was made after Ann's paste, which it was not
+      b.wire.ms = 40
+      opInsert(b.ed, at(3, 3), '?')
+      await sleep(5)
+      opDelete(b.ed, at(1, 1, 2, 1))
+      opInsertRuns(a.ed, at(1, 4), [line('m'), line('two')])
+      await sleep(60)
+      expect(said(a.st.blocks)).toEqual(['Alpha', 'Betam', 'two', 'Gamma', 'End?'])
+      opBackspace(a.ed, at(1, 0))
+      await settle([a, b])
+      b.wire.ms = 1
+      await same([a, b], ['AlphaBetam', 'two', 'Bamma', 'End?'])
+      await follow(a, b, 'a')
+      await same([a, b], ['Alpha', 'Betam', 'two', 'Bamma', 'End?'])
+    })
+  })
+
+  test('the other join left the paragraph as it was: redo goes back to what was there before the undo, not further', async () => {
+    await pair(FOUR, async (a, b) => {
+      await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opDelete(b.ed, at(1, 4, 2, 5)))
+      const both = ['AlphaBeta', 'Beta', 'End']
+      await same([a, b], both)
+      for (const [step, want] of [['a', ['Alpha', 'Beta', 'End']], ['A', both], ['a', ['Alpha', 'Beta', 'End']], ['A', both]] as const) {
+        await follow(a, b, step)
+        await same([a, b], [...want])
+      }
     })
   })
 
@@ -249,13 +303,30 @@ describe('collab docx: joins made at the same time, undone', () => {
   })
 
   test('a paragraph a page break cuts, joined by both: its parts stay together', async () => {
-    const cut = '<w:p><w:r><w:t>Pre</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>Post</w:t></w:r></w:p>'
-    await pair(para('Alpha') + cut + para('Gamma') + para('End'), async (a, b) => {
+    await pair(para('Alpha') + CUT('Pre', 'Post') + para('Gamma') + para('End'), async (a, b) => {
       await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(3, 0)))
       await follow(a, b, 'a')
       await same([a, b], ['Alpha', 'Pre', '^PostGamma', 'End'])
       await follow(a, b, 'b')
       await same([a, b], ['Alpha', 'Pre', '^Post', 'Gamma', 'End'])
+    })
+  })
+
+  test('a paragraph a page break cuts, its first part joined: redo leaves the paragraph the other joined', async () => {
+    await pair(para('Alpha') + CUT('Be', 'ta') + para('Gamma') + para('End'), async (a, b) => {
+      await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(3, 0)))
+      const both = ['AlphaBe', '^ta', 'Be', '^taGamma', 'End']
+      const undone = ['Alpha', 'Be', '^taGamma', 'End']
+      await same([a, b], both)
+      for (const [step, want] of [['a', undone], ['A', both], ['a', undone], ['A', both], ['a', undone]] as const) {
+        await follow(a, b, step)
+        await same([a, b], want)
+      }
+      // typed in by the other since: the redo does not take it (nor the paragraph) away
+      opInsert(b.ed, at(2, 7), '!')
+      await settle([a, b])
+      await follow(a, b, 'A')
+      await same([a, b], ['Alpha', 'Be', '^taGamma!', 'End'])
     })
   })
 
@@ -305,10 +376,58 @@ describe('collab docx: joins made at the same time, undone', () => {
   }, 30_000)
 })
 
+describe('collab docx: what undo keeps of the edits of others', () => {
+  type Inside = { joinedTo: Map<number, unknown>; back: Map<number, unknown>; remoteAt: Map<number, unknown>; locate: (pid: number) => unknown }
+
+  test('Enter and Backspace over and over by the other: nothing is kept for paragraphs no step here has, nothing at all without steps', async () => {
+    await pair(FOUR, async (a, b) => {
+      const kept = a.ed as unknown as Inside
+      const often = async () => {
+        for (let i = 0; i < 40; i++) {
+          opEnter(b.ed, at(1, 2))
+          opBackspace(b.ed, at(2, 0))
+        }
+        await settle([a, b])
+      }
+      await often()
+      expect([kept.joinedTo.size, kept.back.size, kept.remoteAt.size]).toEqual([0, 0, 0])
+      opInsert(a.ed, at(0, 5), '!')
+      await often()
+      expect([kept.joinedTo.size, kept.back.size]).toEqual([0, 0])
+      // what a step needs is there, and goes with the step
+      await race(a, b, () => opBackspace(a.ed, at(1, 0)), () => opBackspace(b.ed, at(2, 0)))
+      expect(kept.back.size).toBe(1)
+      await follow(a, b, 'aa')
+      await same([a, b], ['Alpha', 'BetaGamma', 'End'])
+      b.collab.close()
+      a.collab.close()
+      for (let i = 0; i < 510; i++) opEnter(a.ed, at(0, 1))
+      expect([kept.joinedTo.size, kept.back.size, kept.remoteAt.size]).toEqual([0, 0, 0])
+    })
+  })
+
+  test('a deletion of many paragraphs, undone and redone: the document is not looked through for each of them', async () => {
+    await pair(Array.from({ length: 700 }, (_, i) => para(`P${i}`)).join(''), async (a, b) => {
+      await race(a, b, () => opDelete(a.ed, at(10, 1, 600, 1)), () => opBackspace(b.ed, at(601, 0)))
+      const was = said(a.st.blocks)
+      expect(idsTwice(a.st.blocks)).toEqual([])
+      const ed = a.ed as unknown as Inside
+      const locate = ed.locate.bind(a.ed)
+      let looks = 0
+      ed.locate = (pid) => (looks++, locate(pid))
+      a.ed.undo()
+      a.ed.redo()
+      expect(looks).toBeLessThan(20)
+      ed.locate = locate
+      await settle([a, b])
+      await same([a, b], was)
+    })
+  })
+})
+
 describe('docx: undo in a paragraph a page break cuts', () => {
-  const CUT = para('Alpha') + '<w:p><w:r><w:t>Pre</w:t></w:r><w:r><w:br w:type="page"/></w:r><w:r><w:t>Post</w:t></w:r></w:p>' + para('Gamma')
   const alone = async (step: (e: Awaited<ReturnType<typeof load>>) => void, after: string[]) => {
-    const x = await load(await bareDocx(CUT))
+    const x = await load(await bareDocx(para('Alpha') + CUT('Pre', 'Post') + para('Gamma')))
     const saved = async () => {
       while (x.ed.busy) await sleep(1)
       const r = await load(await x.client.call('save'))

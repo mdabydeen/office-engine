@@ -14,6 +14,7 @@ import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } 
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
+import { hadAllOf } from './docx-brought'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { notElsewhere } from '../react/docx/tables'
 import { normalize, plen, runsText, splitRuns, textDiff, type Pos, type RRun, type Sel } from '../react/edit/rich'
@@ -371,6 +372,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   private resKey = new Map<string, string>()
   private results = new WeakMap<DocxOp, unknown>()
   private snap: { a: DPos; f: DPos; text: Map<string, string>; focused: boolean; all: boolean } | null = null
+  /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
+  private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; late: boolean }>()
   /** the model was changed since the last `settled` */
   private touchedModel = false
   private site = 0
@@ -744,11 +747,31 @@ export class DocxCollab implements Adapter<DocxOp> {
       // the editor's own undo steps of these paragraphs keep what the collaborator did in them
       if (kind === 'remote' && undo) {
         this.ed.remoteEdit(undo.flatMap((s) => (s.t === 'paras' ? [...s.before, ...s.next].flatMap((p) => (p.pid !== undefined ? [p.pid] : [])) : [])), joinOf(op))
+        this.brought(op, undo)
       }
       return { undo }
     } finally {
+      this.merges.delete(op)
       this.suppress--
     }
+  }
+
+  /**
+   * The paragraphs a collaborator's op put here that were not here, told to the editor when a step of its history has
+   * them: one made at the same time took them away. Whether the op was made from all the text they had: see `hadAllOf`.
+   */
+  private brought(op: DocxOp, steps: Step[]) {
+    const pidIn = (b: Block) => (b.t === 'p' && b.pid !== undefined ? [b.pid] : [])
+    const were = new Set(steps.flatMap((s) => (s.before as Block[]).flatMap(pidIn)))
+    const put = steps.flatMap((s) => (s.next as Block[]).flatMap(pidIn)).filter((pid) => !were.has(pid))
+    if (!put.length) return
+    const m = this.merges.get(op)
+    for (const pid of this.ed.inHistory(put)) this.ed.cameBack(pid, !!m && hadAllOf(m.ops, m.ops.indexOf(op), m.prior, pid, m.late))
+  }
+
+  merged(ops: DocxOp[], prior: DocxOp[], late: boolean) {
+    const m = { ops, prior, late }
+    for (const op of ops) if (op.t === 'paras') this.merges.set(op, m)
   }
 
   /** where the paragraph at `loc` stands, for a revert that finds no paragraph next to it */
@@ -814,12 +837,6 @@ export class DocxCollab implements Adapter<DocxOp> {
           ed.replace([loc.pa], [], this.sel(), { history: false, label: 'collab' })
           steps.push(step)
         }
-      }
-      // one the op keeps that is not here: an edit made at the same time took it away (it joined it to another), the op
-      // brings it back. The editor's undo of that edit is told what the op found in it.
-      for (const pid of nextPids) {
-        const text = foundIn(op, pid)
-        if (text !== undefined && !this.locate(pid).length) ed.cameBack(pid, text)
       }
       const region = this.region(op.before)
       if (!region?.length) return steps
