@@ -184,7 +184,31 @@ describe('a table with a hole in its grid is saved with every text (#130)', () =
     const d = await open(await file(tbl(2, cell('a') + cell('b', down), `<w:trPr><w:gridBefore w:val="1"/><w:wBefore w:w="3000" w:type="dxa"/></w:trPr>${cell('', on)}`, cell('c') + cell('d'))))
     expect(holes(tableOf(d))).toEqual(['1,0'])
     await rewrite(d)
-    expect(grid(await reopened(d))).toEqual(['0,0 a', '0,1 b 1x2', '1,0 ', '2,0 c', '2,1 d'])
+    // (the column is left out in the file again)
+    expect(grid(await reopened(d))).toEqual(['0,0 a', '0,1 b 1x2', '2,0 c', '2,1 d'])
+  })
+
+  test('the cells of such a row stay in their columns, before and after the merged cell', async () => {
+    const before = '<w:trPr><w:gridBefore w:val="1"/><w:wBefore w:w="3000" w:type="dxa"/></w:trPr>'
+    const at = (xml: string) => {
+      const row = xml.split('<w:tr>')[2]
+      return [/<w:gridBefore w:val="1"\/>/.test(row), ...row.split('<w:tc>').slice(1).map((c) => (c.includes('<w:vMerge/>') ? 'on' : (/<w:t(?: [^>]*)?>([^<]*)/.exec(c)?.[1] ?? '')))]
+    }
+    for (const [src, row] of [
+      [tbl(3, cell('a') + cell('b') + cell('c', down), `${before}${cell('d')}${cell('', on)}`), ['d', 'on']],
+      [tbl(3, cell('a') + cell('b', down) + cell('c'), `${before}${cell('', on)}${cell('d')}`), ['on', 'd']],
+    ] as const) {
+      const d = await open(await file(src))
+      await rewrite(d)
+      expect(at(await xmlOf(await d.client.call('save')))).toEqual([true, ...row])
+      expect(grid(await reopened(d))).toEqual(grid(tableOf(d)))
+    }
+    // a cell merged down into the column the row leaves out: the row has it now
+    const d = await open(await file(tbl(3, cell('a') + cell('b') + cell('c', down), `${before}${cell('d')}${cell('', on)}`)))
+    merge(d, [0, 0], [1, 0])
+    await settle(d)
+    expect(at(await xmlOf(await d.client.call('save')))).toEqual([false, 'on', '', 'on'])
+    expect(grid(await reopened(d))).toEqual(['0,0 ad 1x2', '0,1 b', '0,2 c 1x2', '1,1 '])
   })
 
   test('a file whose grid has fewer columns than its rows have cells', async () => {
@@ -197,7 +221,7 @@ describe('a table with a hole in its grid is saved with every text (#130)', () =
 
   test('a hole of any width is one cell', async () => {
     const wide = 1_000_000_000
-    const d = await open(await file(tbl(2, cell('a', `<w:gridSpan w:val="${wide}"/>`) + cell('b', down), `<w:trPr><w:gridBefore w:val="${wide}"/></w:trPr>${cell('', on)}`)))
+    const d = await open(await file(tbl(2, cell('a', `<w:gridSpan w:val="${wide}"/>`) + cell('b', down), cell('', `<w:gridSpan w:val="${wide}"/>`) + cell('', on))))
     const t = tableOf(d)
     // (as the editor may have it: the second row without a cell of its own, the merged one over both)
     const rows = [{ ...t.rows[0], cells: [t.rows[0].cells[0], { ...t.rows[0].cells[1], rowSpan: 2 }] }, { ...t.rows[1], cells: [] }]
@@ -206,6 +230,15 @@ describe('a table with a hole in its grid is saved with every text (#130)', () =
     const xml = await xmlOf(await d.client.call('save'))
     expect(xml.match(/<w:tc>/g)).toHaveLength(4)
     expect(xml.match(new RegExp(`w:gridSpan w:val="${wide}"`, 'g'))).toHaveLength(2)
+  })
+
+  test('spans no number is exact for: the table is written, with every text', async () => {
+    const huge = '<w:gridSpan w:val="10000000000000000"/>'
+    const d = await open(await file(tbl(2, cell('a', huge) + cell('b', down), cell('c', huge) + cell('', on))))
+    await rewrite(d)
+    const xml = await xmlOf(await d.client.call('save'))
+    expect(xml.match(/<w:tc>/g)).toHaveLength(4)
+    for (const t of 'abc') expect(xml).toContain(`>${t}<`)
   })
 
   test('a row shorter than the others stays so', async () => {

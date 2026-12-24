@@ -1366,6 +1366,9 @@ function rawTables(tc: RNode | undefined): RNode[] {
   return out
 }
 
+/** a number of columns as a file or a peer gives it: whole, and no more than Word reads, so that sums of them stay exact */
+const count = (v: unknown) => Math.min(0x7fffffff, Math.trunc(Number(v)) || 0)
+
 /**
  * Regenerates a whole table from the editor model, reusing original row/cell properties. Each paragraph of its cells
  * has its place in it (`slot`): the XML it is written as is put there at the save. `paras` receives them, as
@@ -1423,9 +1426,15 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
     const trSrc = row.src !== undefined ? rows[row.src] : undefined
     let trPr = kidOf(trSrc, 'trPr')
     let tcs = ''
-    let g = 0
     let k = 0
     for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
+    // the columns the row of the file leaves out before its first cell, unless a cell was merged down into them since
+    const before = kidOf(trPr, 'gridBefore')
+    let g = before ? Math.max(0, count(getAttr(before, val, true))) : 0
+    if (trPr && [...cont.keys()].some((at) => at < g)) {
+      removeKids((trPr = clone(trPr)), (l) => l === 'gridBefore' || l === 'wBefore')
+      g = 0
+    }
     // every cell of the row is written, also past the grid's last column (a file's grid may have fewer than its rows)
     for (;;) {
       const c = cont.get(g)
@@ -1445,12 +1454,10 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
         if (!next) break
         // (one cell however wide the hole is: a file may say it is of any width)
         tcs += `<${W}tc>${tcPrFor(next.cell.src, g, to - g, undefined, next.cell.shd, next.cell)}<${W}p/></${W}tc>`
-        // (the columns the row left out before its first cell are written now)
-        if (trPr) removeKids((trPr = clone(trPr)), (l) => l === 'gridBefore' || l === 'wBefore')
         g = to
         continue
       }
-      const span = Math.max(1, cell.colSpan)
+      const span = Math.max(1, count(cell.colSpan))
       let content = ''
       // the tables of the file the cell holds, copied where they stand between its paragraphs
       const kept = (at: number, last = false) => {
