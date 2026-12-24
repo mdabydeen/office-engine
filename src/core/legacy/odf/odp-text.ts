@@ -338,7 +338,9 @@ function runsXml(segs: Seg[], env: TextEnv): string {
   for (const s of segs) {
     const link = s.href ? env.link(s.href) : undefined
     const click = link ? `<a:hlinkClick r:id="${link}"${s.href!.startsWith('#') ? ' action="ppaction://hlinksldjump"' : ''}/>` : undefined
-    const rPr = rPrXml('rPr', s.t, env, click)
+    // (a date is shown in the language its run names: one without a language is written as US English)
+    const named = s.field !== 'datetime' || /^(?!zxx)[a-z]{2,3}$/i.test(s.t['fo:language'] ?? '')
+    const rPr = rPrXml('rPr', named ? s.t : { ...s.t, 'fo:language': 'en', 'fo:country': 'US' }, env, click)
     if (s.br) out += `<a:br>${rPrXml('rPr', s.t, env)}</a:br>`
     else if (s.field) out += `<a:fld id="${fieldId(env.nextField())}" type="${s.field === 'slidenum' ? 'slidenum' : 'datetime1'}">${rPr}<a:t>${escText(clean(s.text))}</a:t></a:fld>`
     else {

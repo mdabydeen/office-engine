@@ -51,15 +51,17 @@ export function dateText(format: number, d: Date): string {
 }
 
 /**
- * What an automatic date field shows at `now`, in the language of its run; undefined for another field, and for a
- * format whose words are not known in that language (the text in the file is shown then).
+ * What an automatic date field shows at `now`, in the language its run names; undefined for another field, a run
+ * that names none, and a format whose words are not known in that language (the text in the file is shown then).
  */
 export function dateFieldText(type: string | undefined, lang: string | undefined, now: Date): string | undefined {
   const format = Number(/^datetime(\d{1,2})$/.exec(type ?? '')?.[1] ?? 0) - 1
-  if (format < 0 || format > 12) return undefined
-  if (!lang || /^en(-US)?$/i.test(lang)) return dateText(format, now)
+  if (format < 0 || format > 12 || !lang) return undefined
+  if (/^en(-US)?$/i.test(lang)) return dateText(format, now)
   if (format) return undefined
   try {
+    // (`Intl` writes a language it does not know in the machine's own)
+    if (!Intl.DateTimeFormat.supportedLocalesOf(lang).length) return undefined
     // (by its parts: `now` may be read in a time zone of its own, see `inTimeZone`)
     return new Intl.DateTimeFormat(lang, { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'UTC' }).format(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))
   } catch {

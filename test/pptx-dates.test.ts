@@ -65,7 +65,7 @@ const odp = (decl: string, o: { saved?: string; lang?: string } = {}) =>
   `<office:document ${OFFICE} office:mimetype="application/vnd.oasis.opendocument.presentation">` +
   (o.saved ? `<office:meta><dc:date>${o.saved}</dc:date></office:meta>` : '') +
   '<office:automatic-styles><style:page-layout style:name="PM1"><style:page-layout-properties fo:page-width="25.4cm" fo:page-height="19.05cm"/></style:page-layout>' +
-  `<style:style style:name="T1" style:family="text"><style:text-properties${o.lang ? ` fo:language="${o.lang.slice(0, 2)}" fo:country="${o.lang.slice(3)}"` : ''}/></style:style></office:automatic-styles>` +
+  `<style:style style:name="T1" style:family="text"><style:text-properties${o.lang ? ` fo:language="${o.lang.split('-')[0]}" fo:country="${o.lang.split('-')[1] ?? 'none'}"` : ''}/></style:style></office:automatic-styles>` +
   '<office:master-styles><style:master-page style:name="Default" style:page-layout-name="PM1"><draw:frame svg:x="1cm" svg:y="17cm" svg:width="6cm" svg:height="1cm" presentation:class="date-time"><draw:text-box><text:p><text:span text:style-name="T1"><presentation:date-time/></text:span></text:p></draw:text-box></draw:frame></style:master-page></office:master-styles>' +
   `<office:body><office:presentation>${decl}<draw:page draw:master-page-name="Default" presentation:use-date-time-name="d"/></office:presentation></office:body></office:document>`
 const AUTO = '<presentation:date-time-decl presentation:name="d" presentation:source="current-date"/>'
@@ -117,7 +117,13 @@ describe('automatic dates on slides', () => {
     setSystemTime(new Date(2026, 0, 15, 12))
     const info = summary(saved)
     info.set([0xff, 0xff, 0xff, 0x7f], 68)
-    for (const bytes of [deck({ flags: 2 }), deck({ flags: 2, info }), deck({ flags: 2, info: new Uint8Array(10) }), deck({ flags: 2, info: summary(-11644473600000) })]) {
+    // (a property set that ends before the date, one longer than its stream)
+    const [short, long] = [32, 4000].map((size) => {
+      const b = summary(saved)
+      new DataView(b.buffer).setUint32(48, size, true)
+      return b
+    })
+    for (const bytes of [deck({ flags: 2 }), deck({ flags: 2, info }), deck({ flags: 2, info: short }), deck({ flags: 2, info: long }), deck({ flags: 2, info: new Uint8Array(10) }), deck({ flags: 2, info: summary(-11644473600000) })]) {
       expect((await slideXml((await convertCfb(bytes)).file)).match(/type="datetime1">.*?<a:t><\/a:t><\/a:fld>/g)).toHaveLength(2)
       expect(await shown(bytes, 'deck.ppt')).toEqual(['On 1/15/2026', '1/15/2026'])
     }
@@ -138,6 +144,11 @@ describe('automatic dates on slides', () => {
   test('the date a compound file was last saved reads the same in every time zone', () => {
     const d = savedDate(Cfb.open(deck({ flags: 2, info: summary(saved) })))!
     expect(dateText(8, d)).toBe('2/3/2004 11:59:58 PM')
+    // (100 ns before midnight is still the day before)
+    const late = summary(Date.UTC(2004, 1, 4))
+    const v = new DataView(late.buffer)
+    v.setBigUint64(84, v.getBigUint64(84, true) - 1n, true)
+    expect(dateText(8, savedDate(Cfb.open(deck({ flags: 2, info: late })))!)).toBe('2/3/2004 11:59:59 PM')
     expect(savedDate(Cfb.open(deck({ flags: 2 })))).toBeUndefined()
   })
 
@@ -154,6 +165,7 @@ describe('automatic dates on slides', () => {
     // no date in the file; the date in the language of its text
     expect(await shown(odp(AUTO), 'deck.fodp')).toEqual(['1/16/2026'])
     expect(await shown(odp(AUTO, { lang: 'de-DE' }), 'deck.fodp')).toEqual(['16.01.2026'])
+    expect(await shown(odp(AUTO, { lang: 'zxx' }), 'deck.fodp')).toEqual(['1/16/2026'])
     const fixed = odp('<presentation:date-time-decl presentation:name="d" presentation:source="fixed">12/24/2020</presentation:date-time-decl>')
     expect(await shown(fixed, 'deck.fodp')).toEqual(['12/24/2020'])
     expect(await slideXml((await convertFlatOdf(new TextEncoder().encode(fixed))).file)).not.toContain('<a:fld')
@@ -239,12 +251,11 @@ describe('automatic dates on slides', () => {
       '3/4/2026', 'Wednesday, March 04, 2026', '4 March 2026', 'March 4, 2026', '4-Mar-26', 'March 26', 'Mar-26',
       '3/4/2026 3:06 PM', '3/4/2026 3:06:07 PM', '15:06', '15:06:07', '3:06 PM', '3:06:07 PM',
     ])
-    expect(dateFieldText('datetime1', undefined, d)).toBe('3/4/2026')
     expect(dateFieldText('datetime1', 'de-DE', d)).toBe('04.03.2026')
     expect(dateFieldText('datetime1', 'en-GB', d)).toBe('04/03/2026')
     // (late in the evening in Berlin: the day there)
     expect(dateFieldText('datetime1', 'de-DE', inTimeZone(new Date('2026-03-04T23:30:00Z'), 'Europe/Berlin'))).toBe('05.03.2026')
-    for (const [type, lang] of [['datetime2', 'de-DE'], ['datetime1', 'not a language'], ['datetime14', 'en-US'], ['datetime0', 'en-US'], ['datetimeFigureOut', 'en-US'], ['slidenum', 'en-US'], [undefined, 'en-US']] as const) {
+    for (const [type, lang] of [['datetime2', 'de-DE'], ['datetime1', 'not a language'], ['datetime1', 'zxx'], ['datetime1', undefined], ['datetime2', undefined], ['datetime14', 'en-US'], ['datetime0', 'en-US'], ['datetimeFigureOut', 'en-US'], ['slidenum', 'en-US'], [undefined, 'en-US']] as const) {
       expect(dateFieldText(type, lang, d)).toBeUndefined()
     }
   })

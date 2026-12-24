@@ -242,15 +242,19 @@ export function savedDate(cfb: Cfb): Date | undefined {
   try {
     const b = cfb.stream('\u0005SummaryInformation')
     if (!b) return undefined
-    const v = new DataView(b.buffer, b.byteOffset, b.byteLength)
-    const set = v.getUint32(44, true)
-    const count = Math.min(v.getUint32(set + 4, true), 100)
+    const all = new DataView(b.buffer, b.byteOffset, b.byteLength)
+    const from = all.getUint32(44, true)
+    const size = all.getUint32(from, true)
+    if (from + size > b.byteLength) return undefined
+    // (its property set, and nothing after it)
+    const v = new DataView(b.buffer, b.byteOffset + from, size)
+    const count = Math.min(v.getUint32(4, true), 100)
     for (let i = 0; i < count; i++) {
-      if (v.getUint32(set + 8 + i * 8, true) !== 13) continue
-      const at = set + v.getUint32(set + 12 + i * 8, true)
+      if (v.getUint32(8 + i * 8, true) !== 13) continue
+      const at = v.getUint32(12 + i * 8, true)
       // VT_FILETIME: 100 ns since 1601
       if (v.getUint32(at, true) !== 0x40) return undefined
-      const ms = (v.getUint32(at + 8, true) * 2 ** 32 + v.getUint32(at + 4, true)) / 1e4 - 11644473600000
+      const ms = Number(v.getBigUint64(at + 4, true) / 10000n) - 11644473600000
       return ms > 0 ? inTimeZone(new Date(ms), 'UTC') : undefined
     }
   } catch {
