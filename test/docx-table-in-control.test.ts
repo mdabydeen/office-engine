@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { refsIn } from '../src/core/docx/comments'
 import type { Block, Paragraph } from '../src/core/docx/types'
 import { BlobSource } from '../src/core/source'
 import { DocumentClient } from '../src/core/worker/client'
@@ -430,6 +431,101 @@ describe('a comment whose range stands around a table, its reference in it', () 
     await check(z)
     expect(await bodyOf(await z.client.call('save'))).toContain('<w:commentRangeEnd w:id="3"/><w:p><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="3"/></w:r></w:p>')
   })
+
+  /** a document of `beside` the table with the reference of comment 3, in its range or after it, without the table: the body and whether the comment is there */
+  async function without(beside: string, after = '', refs = true) {
+    const x = await editor(await wordDocx({ body: (ref) => para('One') + '<w:commentRangeStart w:id="3"/>' + beside + T('t').replace('</w:p>', `${refs ? ref(3) : ''}</w:p>`) + '<w:commentRangeEnd w:id="3"/>' + after + para('Two') }))
+    op(x, x.st.blocks.findIndex((b) => b.t === 'tbl'), 'delTable')
+    await check(x)
+    const blob = await x.client.call('save')
+    const body = (await bodyOf(blob)).replaceAll(' xml:space="preserve"', '')
+    return { body, kept: (await (await ZipArchive.open(new BlobSource(blob))).text('word/comments.xml')).includes('Spans two') }
+  }
+  const WML = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
+  const refRun = (p: string) => `<${p}:r><${p}:commentReference ${p}:id="3"/></${p}:r>`
+
+  test('the reference is written with the prefix of its paragraph, any legal one', async () => {
+    for (const p of ['word-x', 'word.x', 'z']) {
+      const { body, kept } = await without(`<${p}:p xmlns:${p}="${WML}"/>`)
+      expect(kept).toBe(true)
+      expect(body).toContain(`<${p}:p xmlns:${p}="${WML}">${refRun(p)}</${p}:p><w:commentRangeEnd w:id="3"/>`)
+    }
+  })
+
+  test('a reference that is still there keeps its comment: the second of a run, one with another prefix than its run', async () => {
+    for (const run of ['<w:r><w:commentReference w:id="2"/><w:commentReference w:id="3"/></w:r>', `<w:r><z:commentReference xmlns:z="${WML}" z:id="3"/></w:r>`]) {
+      const { body, kept } = await without('', `<w:p>${run}</w:p>`)
+      expect(kept).toBe(true)
+      expect(body).toContain(`<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/><w:p>${run}</w:p>`)
+      expect(body.match(/commentReference [^>]*:id="3"/g)).toHaveLength(1)
+    }
+  })
+
+  test('the reference goes into a paragraph the reader takes; with none left, the comment goes', async () => {
+    const alt = (choice: string, fallback: string) => `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:u="urn:u" Requires="u">${choice}</mc:Choice><mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`
+    const del = `<w:del w:id="55" w:author="D">${para('gone')}</w:del>`
+    const merged = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p><w:r><w:t>top</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>'
+    const box = '<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent><w:p/></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>'
+    const holds: [string, string][] = [
+      [alt(para('unsupported'), para('taken')), `<w:t>taken</w:t></w:r>${refRun('w')}</w:p></mc:Fallback>`],
+      [alt(para('unsupported'), '<w:p/>'), `<mc:Fallback><w:p>${refRun('w')}</w:p></mc:Fallback>`],
+      [para('good') + del, `<w:t>good</w:t></w:r>${refRun('w')}</w:p><w:del `],
+      [box, `</w:pict></w:r>${refRun('w')}</w:p>`],
+      ['<w:p><w:r><w:t><![CDATA[</w:p>]]></w:t></w:r></w:p>', `${refRun('w')}</w:p><w:commentRangeEnd`],
+    ]
+    for (const [beside, want] of holds) {
+      const { body, kept } = await without(beside)
+      expect(kept).toBe(true)
+      expect(body).toContain(want)
+      expect(body.match(/<w:commentReference /g)).toHaveLength(1)
+    }
+    const { body, kept } = await without(del)
+    expect(kept).toBe(false)
+    expect(body).toContain(del.replace(' xml:space="preserve"', ''))
+    expect(body).not.toContain('<w:comment')
+    // (one that has a reference still, in what the reader does not take, stays)
+    const other = await without(alt(`<w:p><w:r><z:commentReference xmlns:z="${WML}" z:id="3"/></w:r></w:p>`, '<w:p/>'))
+    expect(other.kept).toBe(true)
+    expect(other.body.match(/:commentReference /g)).toHaveLength(1)
+    // (the first table is the one deleted: the merged one stays)
+    const x = await editor(await wordDocx({ body: (ref) => para('One') + '<w:commentRangeStart w:id="3"/>' + T('t').replace('</w:p>', `${ref(3)}</w:p>`) + merged.replace('<w:t>top</w:t>', '') + '<w:commentRangeEnd w:id="3"/>' + para('Two') }))
+    op(x, 1, 'delTable')
+    await check(x)
+    expect(await bodyOf(await x.client.call('save'))).toMatch(/<w:commentReference w:id="3"\/><\/w:r><\/w:p><\/w:tc><\/w:tr>.*<w:vMerge\/><\/w:tcPr><w:p\/>/)
+  })
+
+  test('the references of the file are its elements: not text that looks like one, any quotes', async () => {
+    const look = refRun('w')
+    expect(refsIn([`<w:p><!--${look}--><w:r><w:t><![CDATA[${look}]]></w:t></w:r></w:p>`])).toEqual(new Set())
+    expect(refsIn([`<w:p><w:r><w:commentReference w:id="2"/><w:commentReference w:id='3'/></w:r></w:p>`, `<x-y:commentReference x-y:id="4"/>`])).toEqual(new Set([2, 3, 4]))
+    const single = await editor(await wordDocx({ body: () => `${para('One')}<w:commentRangeStart w:id="3"/>${T('t').replace('</w:p>', `${look.replace('"3"', "'3'")}</w:p>`)}<w:commentRangeEnd w:id="3"/>${para('Two')}` }))
+    op(single, 1, 'delTable')
+    expect(await check(single)).toBe('One Two')
+    expect(await bodyOf(await single.client.call('save'))).not.toContain('<w:comment')
+    // (it never had one: the marks stay)
+    expect(await without('', '', false)).toMatchObject({ kept: true, body: expect.stringContaining('<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/>') })
+  })
+
+  test('the references of many comments deleted at once: the time a save takes grows as the file does', async () => {
+    const save = async (n: number) => {
+      const all = (f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join('')
+      const comments = wordPart('comments', all((i) => `<w:comment w:id="${i}" w:author="A"><w:p><w:r><w:t>note</w:t></w:r></w:p></w:comment>`))
+      const body = para('One') + all((i) => `<w:commentRangeStart w:id="${i}"/>`) + T('t').replace('</w:p>', `${all((i) => `<w:r><w:commentReference w:id="${i}"/></w:r>`)}</w:p>`) + all((i) => `<w:commentRangeEnd w:id="${i}"/>`) + para('Two')
+      const x = await editor(await bareDocx(body, part('comments', comments)))
+      op(x, 1, 'delTable')
+      await settle(x.ed)
+      let best = Infinity
+      for (let i = 0; i < 3; i++) {
+        const from = performance.now()
+        const saved = await x.client.call('save')
+        best = Math.min(best, performance.now() - from)
+        expect(await bodyOf(saved)).not.toContain('<w:comment')
+      }
+      return best
+    }
+    await save(500)
+    expect(await save(8000)).toBeLessThan(20 * (await save(1000)) + 50)
+  }, 60_000)
 
   test('a comment that never had a reference is not lost by an edit elsewhere', async () => {
     const x = await editor(await wordDocx({ body: () => para('One') + '<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/>' + para('Two') }))
