@@ -7,8 +7,8 @@
  * by another (`o`), modulo the paragraph's length: plain data, so a trace replays and shrinks.
  *
  * Besides the saved files (invariant 1), `extra` checks what a copy holds beside its file: each copy's worker holds
- * what its editor's model writes, the copies show the document the same (looks, styles, list markers), and their
- * fingerprints agree. Sentinels (invariant 3): a paragraph "SENT<n>" a replica adds at the end of the document, which
+ * what its editor's model writes, no id is on two paragraphs, the copies show the document the same (looks, styles, list
+ * markers), and their fingerprints agree. Sentinels (invariant 3): a paragraph "SENT<n>" a replica adds at the end of the document, which
  * no other action touches; it must be there once, unless its author undid since or someone rejected changes.
  */
 import { DocumentClient } from '../src/core/worker/client'
@@ -341,6 +341,18 @@ async function outOfStep(rep: Replica): Promise<string[]> {
   return out
 }
 
+/** the ids two paragraphs of a copy have (the parts of one that a page break cuts share theirs): the engine takes them for one */
+export function idsTwice(blocks: Block[], seen = new Set<number>()): number[] {
+  return blocks.flatMap((b, i) => {
+    if (b.t === 'tbl') return b.rows.flatMap((r) => r.cells.flatMap((c) => idsTwice(c.blocks, seen)))
+    if (b.t !== 'p' || b.pid === undefined) return []
+    const prev = blocks[i - 1]
+    const again = seen.has(b.pid) && !(b.pb && prev?.t === 'p' && prev.pid === b.pid)
+    seen.add(b.pid)
+    return again ? [b.pid] : []
+  })
+}
+
 const canon = (v: unknown): string =>
   JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, (x as Record<string, unknown>)[k]])) : x))
 
@@ -351,6 +363,7 @@ const shown = (st: DocxHost['st']): string[] =>
 async function docxExtra(ctx: Ctx): Promise<string[]> {
   const out: string[] = []
   for (const r of ctx.reps) out.push(...(await outOfStep(r)))
+  for (const r of ctx.reps) for (const pid of idsTwice(host(r).st.blocks)) out.push(`replica ${r.who} has two paragraphs with the id ${pid}`)
   const views = ctx.reps.map((r) => shown(host(r).st))
   for (let i = 1; i < views.length; i++) {
     const k = views[0].findIndex((x, j) => x !== views[i][j])

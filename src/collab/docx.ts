@@ -316,6 +316,20 @@ function textOverParas(op: Extract<DocxOp, { t: 'text' }>, prior: Extract<DocxOp
   return { ...op, pid, at: o, del }
 }
 
+/** the text of paragraph `pid` as a change of paragraphs found it (its page-break parts as lines); undefined: not in it */
+function foundIn(op: Extract<DocxOp, { t: 'paras' }>, pid: number): string | undefined {
+  const parts = op.base?.filter((_, i) => op.before[i] === pid)
+  return parts?.length ? parts.join(SEP) : undefined
+}
+
+/** the join of paragraphs an op is, for the editor's history: those that went, and the one that took them in with its text before */
+function joinOf(op: DocxOp): { gone: number[]; pid: number; text: string } | undefined {
+  if (op.t !== 'paras') return undefined
+  const kept = uniq(op.next.map((p) => p.pid!))
+  const text = kept.length === 1 ? foundIn(op, kept[0]) : undefined
+  return text === undefined ? undefined : { gone: uniq(op.before).filter((pid) => pid !== kept[0]), pid: kept[0], text }
+}
+
 /** `x` (a position in the text before `prior` replaced [at, at+del) by `ins` chars) after it */
 function mapPos(x: number, at: number, del: number, ins: number, end: boolean): number {
   if (x < at || (x === at && (del > 0 || end))) return x
@@ -729,7 +743,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       const undo = this.run(op)
       // the editor's own undo steps of these paragraphs keep what the collaborator did in them
       if (kind === 'remote' && undo) {
-        this.ed.remoteEdit(undo.flatMap((s) => (s.t === 'paras' ? [...s.before, ...s.next].flatMap((p) => (p.pid !== undefined ? [p.pid] : [])) : [])))
+        this.ed.remoteEdit(undo.flatMap((s) => (s.t === 'paras' ? [...s.before, ...s.next].flatMap((p) => (p.pid !== undefined ? [p.pid] : [])) : [])), joinOf(op))
       }
       return { undo }
     } finally {
@@ -800,6 +814,12 @@ export class DocxCollab implements Adapter<DocxOp> {
           ed.replace([loc.pa], [], this.sel(), { history: false, label: 'collab' })
           steps.push(step)
         }
+      }
+      // one the op keeps that is not here: an edit made at the same time took it away (it joined it to another), the op
+      // brings it back. The editor's undo of that edit is told what the op found in it.
+      for (const pid of nextPids) {
+        const text = foundIn(op, pid)
+        if (text !== undefined && !this.locate(pid).length) ed.cameBack(pid, text)
       }
       const region = this.region(op.before)
       if (!region?.length) return steps

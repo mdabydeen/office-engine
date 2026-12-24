@@ -130,12 +130,13 @@ export function sameBlock(a: Block, b: Block): boolean {
  * `next`, to take the place of `body[bi, bi + count)`, without the blocks the body already holds elsewhere: a table, or a
  * paragraph none of whose parts is in that range. An undo, a redo or a collaborator's table edit brings back blocks it
  * saw taken away; when another edit kept them meanwhile (a collaborator's table put between them), they would be there
- * twice: two tables in the editor and one in the file.
+ * twice: two tables in the editor and one in the file. Nor one block of `next` two times: of a paragraph a page break cut
+ * in two when the step saw it, and that is whole by now, it holds the whole one for each part.
  */
 export function notElsewhere(body: Block[], bi: number, count: number, next: Block[]): Block[] {
   const range = body.slice(bi, bi + count)
   const outside = [...body.slice(0, bi), ...body.slice(bi + count)]
-  return next.filter((b) => !outside.some((x) => sameBlock(x, b)) || (b.t === 'p' && range.some((x) => sameBlock(x, b))))
+  return next.filter((b, i) => next.indexOf(b) === i && (!outside.some((x) => sameBlock(x, b)) || (b.t === 'p' && range.some((x) => sameBlock(x, b)))))
 }
 
 /** New table model (rows × cols) with simple single borders. */
