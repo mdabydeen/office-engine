@@ -3,6 +3,9 @@
  * date it is shown on. A PPT or ODP file is converted by each copy of a shared room itself.
  */
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test'
+import { CollabHub } from '../src/collab/hub'
+import { startCollab } from '../src/collab'
+import { MemoryTransport } from '../src/collab/transport'
 import { convertCfb, convertFlatOdf } from '../src/core/legacy'
 import { Cfb, savedDate } from '../src/core/legacy/cfb'
 import { dateFieldText, dateText } from '../src/core/pptx/date'
@@ -43,13 +46,13 @@ function summary(ms: number): Uint8Array {
 }
 
 /** a deck of one slide with a footer's date (`flags`: 2 automatic, 4 fixed) and a date in the slide's text */
-function deck(o: { flags: number; date?: string; info?: Uint8Array; ownText?: boolean }): Uint8Array<ArrayBuffer> {
+function deck(o: { flags: number; format?: number; date?: string; info?: Uint8Array; ownText?: boolean }): Uint8Array<ArrayBuffer> {
   const b = new PptBuilder()
   const m = defaultMaster()
   // (a master whose date placeholder has a text, not a field)
   if (o.ownText) m.shapes[2] = shape({ spt: 1, at: [432, 3936, 1344, 288], ph: [7, 2], text: { type: TX.other, paras: ['<date/time>'] } })
   b.master(m)
-  b.headersFooters = { flags: 1 | o.flags, ...(o.date ? { date: o.date } : {}) }
+  b.headersFooters = { flags: 1 | o.flags, format: o.format, ...(o.date ? { date: o.date } : {}) }
   b.slide({ layout: 16, shapes: [shape({ spt: 1, at: [432, 1008, 2000, 500], text: { type: TX.other, paras: [{ runs: [{ text: 'On ' }, { text: '*', field: 'date' }] }] } })] })
   const cfb = Cfb.open(b.build())
   const streams = Object.fromEntries(cfb.list().filter((e) => e.type === 'stream').map((e) => [e.path, cfb.stream(e.path)!]))
@@ -98,6 +101,16 @@ describe('automatic dates on slides', () => {
     expect(await slideXml((await convertCfb(bytes)).file)).toBe(await slideXml(first))
     expect(await shown(bytes, 'deck.ppt')).toEqual(['On 1/16/2026', '1/16/2026'])
     expect(await digest(bytes)).toBe(print)
+  })
+
+  test('a .ppt whose date has the time: the same document at another minute', async () => {
+    const bytes = deck({ flags: 2, format: 8, info: summary(saved) })
+    setSystemTime(new Date(2026, 0, 15, 12, 0, 1))
+    const first = await slideXml((await convertCfb(bytes)).file)
+    expect(first.match(/type="datetime9">.*?<a:t>2\/3\/2004 11:59:58 PM<\/a:t>/g)).toHaveLength(2)
+    setSystemTime(new Date(2026, 0, 15, 12, 1, 2))
+    expect(await slideXml((await convertCfb(bytes)).file)).toBe(first)
+    expect((await shown(bytes, 'deck.ppt'))[1]).toBe('1/15/2026 12:01:02 PM')
   })
 
   test('a .ppt that does not say when it was saved, or whose summary is damaged: the field is empty, the date is shown', async () => {
@@ -159,6 +172,65 @@ describe('automatic dates on slides', () => {
     expect(xml).toContain('Shown on ')
     expect(xml.match(/<a:t>2\/3\/2004<\/a:t>/g)).toHaveLength(2)
     expect(xml).not.toContain('2026')
+  })
+
+  test('a date in a title and in the notes, also of a PPTX file', async () => {
+    const b = new PptBuilder()
+    const m = defaultMaster()
+    b.master(m)
+    const date = [{ runs: [{ text: 'As of ' }, { text: '*', field: 'date' as const }] }]
+    b.slide({
+      layout: 7,
+      shapes: [shape({ spt: 1, at: [432, 173, 4896, 720], ph: [13, 0], master: m.ph.title, text: { type: TX.title, paras: date } })],
+      notes: { type: TX.notes, paras: date },
+    })
+    setSystemTime(new Date(2026, 0, 15, 12))
+    const { file } = await convertCfb(b.build())
+    for (const [bytes, name] of [[new Uint8Array(await file.arrayBuffer()), 'deck.pptx'], [b.build(), 'deck.ppt']] as const) {
+      const engine = new Engine(() => {})
+      await engine.open(new Blob([bytes as BlobPart]), { name })
+      expect(await engine.call('pptx.titles', [])).toEqual(['As of 1/15/2026'])
+      expect((await engine.call('pptx.slide', [0])) as SlideModel).toMatchObject({ title: 'As of 1/15/2026', notes: 'As of 1/15/2026' })
+    }
+  })
+
+  test('two copies whose clocks differ edit the same text: one document', async () => {
+    const bytes = deck({ flags: 2, info: summary(saved) })
+    const hub = new CollabHub()
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(new Blob([bytes]), { worker: false })
+      return { client, collab: startCollab(client, { transport: new MemoryTransport(hub), room: 'r', user: { name } }) }
+    }
+    const until = async (ok: () => boolean) => {
+      for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5))
+      expect(ok()).toBe(true)
+    }
+    // (each types into the text as it sees it: one on the 9th, the other on the 10th, whose text is longer)
+    const edit = async (c: DocumentClient, day: number, word: string) => {
+      setSystemTime(new Date(2026, 0, day, 12))
+      const slide = await c.call('pptx.slide', 0)
+      const el = slide.els.find((e) => e.t === 'shape' && e.text?.paras[0].runs[0]?.text.includes('On ')) as Extract<SlideModel['els'][number], { t: 'shape' }>
+      const [t, date] = el.text!.paras[0].runs
+      expect(date.text).toBe(`1/${day}/2026`)
+      await c.call('pptx.setText', 0, el.sid!, [{ k: 0, runs: [{ text: word + t.text, src: t.src }, { text: '', src: date.src, fld: true }] }])
+    }
+    setSystemTime(new Date(2026, 0, 9, 12))
+    const a = await join('a')
+    setSystemTime(new Date(2026, 0, 10, 12))
+    const b = await join('b')
+    await until(() => a.collab.status === 'live' && b.collab.status === 'live')
+    await Promise.all([edit(a.client, 9, 'A: '), edit(b.client, 10, 'B: ')])
+    await until(() => [a, b].every((x) => x.collab.session.rev === 2 && !x.collab.session.pending))
+    const [da, db] = [await a.client.direct('collab.digest'), await b.client.direct('collab.digest')]
+    expect(da).toMatch(/^[0-9a-f]{16}$/)
+    expect(db).toBe(da)
+    const xml = await slideXml(await a.client.call('save'))
+    expect(xml).toMatch(/[AB]: /)
+    expect(xml).not.toContain('2026')
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
   })
 
   test('the formats, in English; the short date in other languages, else the text in the file', () => {
