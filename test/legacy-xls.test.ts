@@ -26,8 +26,9 @@ async function openXls(bytes: Uint8Array<ArrayBuffer>) {
   const info = await engine.open(new Blob([bytes]), { name: 'book.xls' })
   const sheet = async (index: number, rows = 60) => {
     await engine.call('xlsx.load', [index])
-    const done = () => progress.some((p) => p.sheet === index && p.done)
-    for (let i = 0; i < 1000 && !done(); i++) await new Promise((r) => setTimeout(r, 5))
+    const done = () => progress.find((p) => p.sheet === index && p.done)
+    for (const from = Date.now(); !done() && Date.now() - from < 4000; ) await new Promise((r) => setTimeout(r, 5))
+    if (!done() || done()!.error) throw new Error(`sheet ${index} ${done()?.error ?? 'did not finish loading'}`)
     // formulas without a result in the file are computed after the load: the statistics wait for them
     await engine.call('xlsx.stats', [index, { r0: 0, c0: 0, r1: 0, c1: 0 }])
     const block = (await engine.call('xlsx.block', [index, 0, rows])) as BlockOut
