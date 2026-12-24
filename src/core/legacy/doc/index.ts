@@ -21,7 +21,7 @@ const endPara = (xml: string) => (!xml ? '<w:p/>' : xml.endsWith('</w:tbl>') ? x
 class Packager {
   private doc = new Part('word/document.xml')
   private w: Writer
-  private out = new OoxmlPack()
+  private out = new OoxmlPack('word/document.xml', `${WML}.document`)
 
   constructor(private m: DocModel) {
     this.w = new Writer(m, this.doc)
@@ -120,8 +120,8 @@ class Packager {
     // media
     for (const f of w.pics.media) this.out.addMedia('word/media/' + f.name, await imageBytes(f.blip))
 
-    this.out.addPart(this.doc, documentXml, `${WML}.document.main+xml`, true)
-    return this.out.pack('word/document.xml', `${WML}.document`)
+    this.out.addMain(this.doc, documentXml)
+    return this.out.pack()
   }
 
   private stylesXml(): string {

@@ -730,7 +730,7 @@ export class PagesConverter {
       '<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
       `${styles}</w:styles>`
     docPart.rel('styles', 'styles.xml')
-    const pack = new OoxmlPack()
+    const pack = new OoxmlPack('word/document.xml', `${WML_CT}.document`)
     pack.add('word/styles.xml', stylesXml, `${WML_CT}.styles+xml`)
     if (this.numXml.length) {
       docPart.rel('numbering', 'numbering.xml')
@@ -740,8 +740,8 @@ export class PagesConverter {
       pack.add('word/' + path, xml, `${WML_CT}.${path.startsWith('header') ? 'header' : 'footer'}+xml`, part)
     }
     for (const [name, bytes] of await this.media.bytes()) pack.addMedia(name, bytes)
-    pack.addPart(docPart, documentXml, `${WML_CT}.document.main+xml`, true)
-    return pack.pack('word/document.xml', `${WML_CT}.document`)
+    pack.addMain(docPart, documentXml)
+    return pack.pack()
   }
 }
 

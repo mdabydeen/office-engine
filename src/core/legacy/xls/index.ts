@@ -6,7 +6,7 @@
  * adds. Chart sheets become empty sheets; pictures, charts, conditional formats and data validation are left out.
  */
 import type { Cfb } from '../cfb'
-import { OoxmlPack, packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSheetName, smlVmlNotes, type XlsxPackSheet } from '../../ooxml'
+import { packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSheetName, smlVmlNotes, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { colName } from '../../xlsx/workbook'
 import { codepageDecoder, Parts, R, str8At } from './biff'
@@ -380,7 +380,7 @@ class XlsBook {
       }
     })
 
-    const pack = new OoxmlPack()
+    const pack = xlsxPack(outs.length)
     // VML shape ids come in blocks of 1024, each block used once in the workbook
     let block = 1
     const packSheets: XlsxPackSheet[] = outs.map((o, k) => {

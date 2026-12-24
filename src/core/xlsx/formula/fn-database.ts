@@ -67,7 +67,6 @@ function numbers(a: Val[], ev: Ev): number[] {
   return out
 }
 
-
 const D = (f: (xs: number[]) => number): FnDef => A(3, 3, (a, ev) => f(numbers(a, ev)))
 
 export const DATABASE: Record<string, FnDef> = {

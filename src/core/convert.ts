@@ -141,11 +141,16 @@ export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma 
     if (len > 9) cols += `<col min="${c + 1}" max="${c + 1}" width="${Math.min(60, len + 2)}" customWidth="1"/>`
   })
   const name = sheetName.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31).trim() || 'Sheet1'
-  const pack = new OoxmlPack()
+  const pack = new OoxmlPack('xl/workbook.xml', XLSX_MIME)
   const wb = new Part('xl/workbook.xml')
   wb.rel('worksheet', 'worksheets/sheet1.xml')
   wb.rel('styles', 'styles.xml')
-  pack.addPart(wb, `${XML}<workbook ${SML_NS_R}><bookViews><workbookView/></bookViews><sheets><sheet name="${escAttr(name)}" sheetId="1" r:id="rId1"/></sheets></workbook>`, `${SML_CT}.sheet.main+xml`, true)
+  pack.addMain(wb, `${XML}<workbook ${SML_NS_R}><bookViews><workbookView/></bookViews><sheets><sheet name="${escAttr(name)}" sheetId="1" r:id="rId1"/></sheets></workbook>`)
+  pack.add(
+    'xl/worksheets/sheet1.xml',
+    `${XML}<worksheet ${SML_NS_R}><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${data}</sheetData></worksheet>`,
+    `${SML_CT}.worksheet+xml`,
+  )
   pack.add(
     'xl/styles.xml',
     `${XML}<styleSheet ${SML_NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/><family val="2"/></font></fonts>` +
@@ -156,12 +161,7 @@ export function rowsToXlsx(rows: string[][], sheetName = 'Sheet1', decimalComma 
       '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>',
     `${SML_CT}.styles+xml`,
   )
-  pack.add(
-    'xl/worksheets/sheet1.xml',
-    `${XML}<worksheet ${SML_NS_R}><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="15"/>${cols ? `<cols>${cols}</cols>` : ''}<sheetData>${data}</sheetData></worksheet>`,
-    `${SML_CT}.worksheet+xml`,
-  )
-  return pack.pack('xl/workbook.xml', XLSX_MIME)
+  return pack.pack()
 }
 
 // ---------------------------------------------------------------- text / Markdown → DOCX
@@ -792,13 +792,13 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
     links.map((u, k) => `<Relationship Id="rIdL${k + 1}" Type="${REL}/hyperlink" Target="${escAttr(u)}" TargetMode="External"/>`).join('') +
     media.map((m, k) => `<Relationship Id="rIdM${k + 1}" Type="${REL}/image" Target="media/${m.name}"/>`).join('') +
     '</Relationships>'
-  const pack = new OoxmlPack()
-  pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${math}><w:body>${body}${sect}</w:body></w:document>`, `${WML_CT}.document.main+xml`)
+  const pack = new OoxmlPack('word/document.xml', DOCX_MIME)
+  pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${math}><w:body>${body}${sect}</w:body></w:document>`)
   pack.add('word/_rels/document.xml.rels', rels)
   pack.add('word/styles.xml', styles, `${WML_CT}.styles+xml`)
   pack.add('word/numbering.xml', numberingXml(nums), `${WML_CT}.numbering+xml`)
   for (const m of media) pack.addMedia(`word/media/${m.name}`, m.data)
-  return pack.pack('word/document.xml', DOCX_MIME)
+  return pack.pack()
 }
 
 // ---------------------------------------------------------------- blank presentation
@@ -839,7 +839,7 @@ const lvl = (n: number, sz: number, bullet: boolean) =>
 export function blankPptx(): Promise<Blob> {
   const W = 12192000
   const H = 6858000
-  const pack = new OoxmlPack()
+  const pack = new OoxmlPack('ppt/presentation.xml', `${PML_CT}.presentation`)
   const master = new Part('ppt/slideMasters/slideMaster1.xml')
   const layoutIds = [1, 2, 3].map((n) => `<p:sldLayoutId id="${2147483648 + n}" r:id="${master.rel('slideLayout', `../slideLayouts/slideLayout${n}.xml`)}"/>`).join('')
   master.rel('theme', '../theme/theme1.xml')
@@ -878,11 +878,6 @@ export function blankPptx(): Promise<Blob> {
   const mRid = pres.rel('slideMaster', 'slideMasters/slideMaster1.xml')
   const sRid = pres.rel('slide', 'slides/slide1.xml')
   pres.rel('theme', 'theme/theme1.xml')
-  pack.addPart(
-    pres,
-    pmlPresentationXml({ masterIds: `<p:sldMasterId id="2147483648" r:id="${mRid}"/>`, sldIds: `<p:sldId id="256" r:id="${sRid}"/>`, cx: W, cy: H }),
-    `${PML_CT}.presentation.main+xml`,
-    true,
-  )
-  return pack.pack('ppt/presentation.xml', `${PML_CT}.presentation`)
+  pack.addMain(pres, pmlPresentationXml({ masterIds: `<p:sldMasterId id="2147483648" r:id="${mRid}"/>`, sldIds: `<p:sldId id="256" r:id="${sRid}"/>`, cx: W, cy: H }))
+  return pack.pack()
 }

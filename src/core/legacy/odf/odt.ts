@@ -6,7 +6,7 @@
  * sections their page setup, headers and footers. Spec: ODF 1.2 / 1.3, part 3 (schema) chapters 5 (text), 9 (tables),
  * 10 (drawing), 16 (styles), 20 (formatting properties).
  */
-import { Part } from '../../iwork/ooxml'
+import { Part } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { child, children, isEl, type OdfPackage, type ONode, textContent, toHex, toPt } from './common'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'

@@ -700,7 +700,8 @@ export class KeynoteConverter {
     const size = show.msg(4)
     const W = size?.float(1) || 1024
     const H = size?.float(2) || 768
-    const pack = new OoxmlPack()
+    const pack = new OoxmlPack('ppt/presentation.xml', `${PML_CT}.presentation`)
+    pack.declare('ppt/slideMasters/slideMaster1.xml', `${PML_CT}.slideMaster+xml`)
     pack.add('ppt/theme/theme1.xml', THEME, THEME_CT)
 
     // masters → layouts (their own objects, placeholders aside)
@@ -759,14 +760,9 @@ export class KeynoteConverter {
       `${PML_CT}.slideMaster+xml`,
       true,
     )
-    pack.addPart(
-      presRels,
-      pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(W), cy: emu(H) }),
-      `${PML_CT}.presentation.main+xml`,
-      true,
-    )
+    pack.addMain(presRels, pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(W), cy: emu(H) }))
     for (const [name, bytes] of await this.media.bytes()) pack.addMedia(name, bytes)
-    return pack.pack('ppt/presentation.xml', `${PML_CT}.presentation`)
+    return pack.pack()
   }
 }
 

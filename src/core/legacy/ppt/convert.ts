@@ -55,7 +55,7 @@ const bgXml = (fill: string) => `<p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p
 export class PptConverter {
   private doc: PptDocument
   private blips: BlipStore
-  private pack = new OoxmlPack()
+  private pack = new OoxmlPack('ppt/presentation.xml', `${PML}.presentation`)
   private masterRecs = new Map<number, MasterRec>()
   private mainMasters: MasterRec[] = []
   private masterShapes = new Map<number, Props>()
@@ -221,7 +221,7 @@ export class PptConverter {
     }
 
     const size = (v: number) => Math.max(914400, Math.min(51206400, emu(v)))
-    this.pack.addPart(
+    this.pack.addMain(
       presRels,
       pmlPresentationXml({
         masterIds: masterIds.join(''),
@@ -233,10 +233,8 @@ export class PptConverter {
         notesCy: size(doc.notesHeight),
         attrs: doc.firstSlideNumber !== 1 ? ` firstSlideNum="${doc.firstSlideNumber}"` : '',
       }),
-      `${PML}.presentation.main+xml`,
-      true,
     )
-    return this.pack.pack('ppt/presentation.xml', `${PML}.presentation`)
+    return this.pack.pack()
   }
 
   /** the output master of a main master with a scheme */

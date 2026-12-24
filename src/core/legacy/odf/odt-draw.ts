@@ -4,24 +4,12 @@
  * as a character) or floating (anchored to a paragraph, character or the page).
  */
 import { escAttr } from '../../raw'
-import type { Part } from '../../iwork/ooxml'
+import type { Part } from '../../ooxml'
 import { child, children, isEl, type ONode, textContent, toHex, toPt } from './common'
 import { border, borders, emu } from './odt-props'
 import { dict } from '../../dict'
 
 // ---------------------------------------------------------------- media
-
-const EXT_MIME: Record<string, string> = dict({
-  png: 'image/png',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  bmp: 'image/bmp',
-  svg: 'image/svg+xml',
-  webp: 'image/webp',
-  tiff: 'image/tiff',
-  wmf: 'image/x-wmf',
-  emf: 'image/x-emf',
-})
 
 /** the image format of some bytes (undefined: not one Word or a browser shows, e.g. StarView metafiles) */
 export function sniffImage(b: Uint8Array): string | undefined {
@@ -75,12 +63,6 @@ export class OdtMedia {
       this.files.set(`word/media/${name}`, bytes)
     }
     return { name, ext }
-  }
-
-  /** `<Default>` content types of the media files */
-  types(): string {
-    const exts = new Set([...this.files.keys()].map((n) => n.split('.').pop()!))
-    return [...exts].map((e) => `<Default Extension="${e}" ContentType="${EXT_MIME[e] ?? 'application/octet-stream'}"/>`).join('')
   }
 }
 

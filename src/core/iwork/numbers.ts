@@ -275,8 +275,8 @@ export class NumbersConverter {
 
     return packXlsx({
       sheets: sheets.map((s) => ({ name: s.name, data: s.xml, state: s.hidden ? 'hidden' : undefined })),
-      stylesXml: this.styles.xml(),
-      sharedStringsXml: smlSharedStringsXml(this.strings.keys(), this.strings.size),
+      stylesXml: this.styles.xml(undefined, NS),
+      sharedStringsXml: smlSharedStringsXml(this.strings.keys(), this.strings.size, NS),
       activeTab: Math.max(0, sheets.findIndex((s) => !s.hidden)),
     })
   }

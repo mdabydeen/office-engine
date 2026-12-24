@@ -55,6 +55,7 @@ export async function slidePage(slide: SlideModel, opts: SlideDrawOptions): Prom
 }
 
 class SlideDrawer {
+  /** (a part that cannot be read leaves its picture out, not the slide) */
   private image = imageLoader(
     (name) => this.opts.part(name),
     (msg) => this.warn(msg),

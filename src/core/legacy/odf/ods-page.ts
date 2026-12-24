@@ -138,7 +138,3 @@ export function pageSetup(st: OdfStyles, master: string | undefined): { xml: str
   }
   return { xml, fit }
 }
-
-/** the VML shapes Excel shows notes with */
-export { smlVmlNotes as vmlNotes } from '../../ooxml'
-

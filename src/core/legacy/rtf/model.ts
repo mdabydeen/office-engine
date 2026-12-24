@@ -1,5 +1,5 @@
 /** What the reader builds: stories of paragraph content, group states, fields, shapes, sections. */
-import type { Part } from '../../iwork/ooxml'
+import type { Part } from '../../ooxml'
 import type { Image } from './pictures'
 import type { Chp, Pap } from './props'
 import type { TableLevel } from './tables'

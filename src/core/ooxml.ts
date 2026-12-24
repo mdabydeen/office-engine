@@ -9,7 +9,7 @@ import { writeZip, type PartData } from './zipwrite'
 export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 export const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 export const PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
-export const CT_NS = 'http://schemas.openxmlformats.org/package/2006/content-types'
+const CT_NS = 'http://schemas.openxmlformats.org/package/2006/content-types'
 
 export const WML_CT = 'application/vnd.openxmlformats-officedocument.wordprocessingml'
 export const SML_CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml'
@@ -53,14 +53,9 @@ const MIME: Record<string, string> = dict({
   tiff: 'image/tiff',
   emf: 'image/x-emf',
   wmf: 'image/x-wmf',
+  pict: 'image/pict',
   vml: 'application/vnd.openxmlformats-officedocument.vmlDrawing',
 })
-
-/** `<Default>` content types for the given file names or extensions */
-export function mediaTypes(names: Iterable<string>): string {
-  const exts = new Set([...names].map((n) => n.split('.').pop()!.toLowerCase()))
-  return [...exts].map((e) => `<Default Extension="${e}" ContentType="${MIME[e] ?? 'application/octet-stream'}"/>`).join('')
-}
 
 /** a package part and its relationships */
 export class Part {
@@ -89,20 +84,40 @@ export class Part {
   }
 }
 
-export function rootRelsXml(target: string, extra = ''): string {
+function rootRelsXml(target: string, extra = ''): string {
   return `${XML_HEAD}<Relationships xmlns="${PKG_REL_NS}"><Relationship Id="rId1" Type="${REL_NS}/officeDocument" Target="${target}"/>${extra}</Relationships>`
 }
 
-/** Collects parts, overrides, relationships and media, then writes an OOXML ZIP package. */
+/**
+ * Collects parts, content types, relationships and media, then writes an OOXML ZIP package.
+ *
+ * `[Content_Types].xml` lists the parts in the order they were first declared or added, the main part before all
+ * others. That order is part of what a converter writes: documents are compared by the bytes of their parts
+ * (`OpcPackage.partKeys`), so a converter whose parts are listed in another order than they are written declares them.
+ */
 export class OoxmlPack {
   readonly files = new Map<string, PartData>()
-  private overrides: string[] = []
+  private overrides = new Map<string, string>()
   private defaults = new Set<string>()
+
+  /** `main`: path of the main part; `mime`: type of the package, which the main part's content type is made of */
+  constructor(
+    private main: string,
+    private mime: string,
+  ) {
+    this.declare(main, `${mime}.main+xml`)
+  }
+
+  /** gives a part its place in `[Content_Types].xml` (the part itself is added later) */
+  declare(path: string, contentType: string): this {
+    this.overrides.set(path, contentType)
+    return this
+  }
 
   /** adds a file, with optional `<Override>` content type and part relationships */
   add(path: string, data: PartData, contentType?: string, part?: Part): this {
     this.files.set(path, data)
-    if (contentType) this.overrides.push(`<Override PartName="/${path}" ContentType="${contentType}"/>`)
+    if (contentType) this.declare(path, contentType)
     if (part?.rels.length) this.files.set(part.relsPath, part.relsXml())
     return this
   }
@@ -110,8 +125,15 @@ export class OoxmlPack {
   /** adds a `Part` and its `.rels` (even when `rels` is empty if `alwaysRels` is set) */
   addPart(part: Part, data: PartData, contentType: string, alwaysRels = false): this {
     this.files.set(part.path, data)
-    this.overrides.push(`<Override PartName="/${part.path}" ContentType="${contentType}"/>`)
+    this.declare(part.path, contentType)
     if (alwaysRels || part.rels.length) this.files.set(part.relsPath, part.relsXml())
+    return this
+  }
+
+  /** adds the main part with its `.rels`: last, when all its relationships are known */
+  addMain(part: Part, data: PartData): this {
+    this.files.set(this.main, data)
+    this.files.set(part.relsPath, part.relsXml())
     return this
   }
 
@@ -122,23 +144,21 @@ export class OoxmlPack {
     return this
   }
 
-  /** adds a binary media file and registers its extension in `[Content_Types].xml` */
-  addMedia(path: string, bytes: PartData): this {
+  /** adds a binary media file and registers its extension in `[Content_Types].xml` (`contentType`: other than the extension's own) */
+  addMedia(path: string, bytes: PartData, contentType?: string): this {
     this.files.set(path, bytes)
     const ext = path.split('.').pop()?.toLowerCase()
-    if (ext) this.addDefault(ext)
+    if (ext) this.addDefault(ext, contentType)
     return this
   }
 
-  /** finalizes `[Content_Types].xml` and `_rels/.rels`, then writes the ZIP blob */
-  pack(mainTarget: string, mime: string, extraRootRels = ''): Promise<Blob> {
-    this.files.set(
-      '[Content_Types].xml',
+  /** writes the ZIP blob: `[Content_Types].xml` and `_rels/.rels` first, as Office does, then the parts as added */
+  pack(extraRootRels = ''): Promise<Blob> {
+    const overrides = [...this.overrides].map(([path, type]) => `<Override PartName="/${path}" ContentType="${type}"/>`).join('')
+    const types =
       `${XML_HEAD}<Types xmlns="${CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>` +
-        `<Default Extension="xml" ContentType="application/xml"/>${[...this.defaults].join('')}${this.overrides.join('')}</Types>`,
-    )
-    this.files.set('_rels/.rels', rootRelsXml(mainTarget, extraRootRels))
-    return writeZip(this.files, mime)
+      `<Default Extension="xml" ContentType="application/xml"/>${[...this.defaults].join('')}${overrides}</Types>`
+    return writeZip(new Map<string, PartData>([['[Content_Types].xml', types], ['_rels/.rels', rootRelsXml(this.main, extraRootRels)], ...this.files]), this.mime)
   }
 }
 
@@ -147,7 +167,7 @@ export class OoxmlPack {
 const WML_SEP_PPR = '<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
 
 /** Word's required separator (-1) and continuationSeparator (0) entries for footnotes / endnotes */
-export function wmlNoteSeparators(kind: 'footnote' | 'endnote'): string {
+function wmlNoteSeparators(kind: 'footnote' | 'endnote'): string {
   return (
     `<w:${kind} w:type="separator" w:id="-1"><w:p>${WML_SEP_PPR}<w:r><w:separator/></w:r></w:p></w:${kind}>` +
     `<w:${kind} w:type="continuationSeparator" w:id="0"><w:p>${WML_SEP_PPR}<w:r><w:continuationSeparator/></w:r></w:p></w:${kind}>`
@@ -227,12 +247,12 @@ export class StyleSheetBuilder {
   }
 
   /** Serializes `xl/styles.xml`. Pass `explicitFormats` when custom format IDs come from an external table (e.g. BIFF). */
-  xml(explicitFormats?: Iterable<[number, string]>): string {
+  xml(explicitFormats?: Iterable<[number, string]>, ns = SML_NS): string {
     const fmts = explicitFormats
       ? [...explicitFormats].map(([id, code]) => `<numFmt numFmtId="${id}" formatCode="${escAttr(code)}"/>`)
       : [...this.fmtIds].map(([code, id]) => `<numFmt numFmtId="${id}" formatCode="${escAttr(code)}"/>`)
     return (
-      `${XML_HEAD}<styleSheet ${SML_NS}>` +
+      `${XML_HEAD}<styleSheet ${ns}>` +
       (fmts.length ? `<numFmts count="${fmts.length}">${fmts.join('')}</numFmts>` : '') +
       `<fonts count="${this.fontXml.length}">${this.fontXml.join('')}</fonts>` +
       `<fills count="${this.fillXml.length}">${this.fillXml.join('')}</fills>` +
@@ -245,9 +265,9 @@ export class StyleSheetBuilder {
 }
 
 /** xl/sharedStrings.xml from a list of plain strings */
-export function smlSharedStringsXml(strings: Iterable<string>, count: number): string {
+export function smlSharedStringsXml(strings: Iterable<string>, count: number, ns = SML_NS): string {
   const sst = [...strings].map((t) => `<si><t xml:space="preserve">${escText(t)}</t></si>`).join('')
-  return `${XML_HEAD}<sst ${SML_NS} count="${count}" uniqueCount="${count}">${sst}</sst>`
+  return `${XML_HEAD}<sst ${ns} count="${count}" uniqueCount="${count}">${sst}</sst>`
 }
 
 export interface XlsxPackSheet {
@@ -257,7 +277,16 @@ export interface XlsxPackSheet {
   state?: 'hidden' | 'veryHidden'
 }
 
-/** Writes an XLSX package (workbook, sheets, styles, sharedStrings, and any extra parts already added to `pack`). */
+/** a package for a workbook of `sheets` sheets: its own parts come before the extra ones (comments) in `[Content_Types].xml` */
+export function xlsxPack(sheets: number): OoxmlPack {
+  const pack = new OoxmlPack('xl/workbook.xml', `${SML_CT}.sheet`)
+  pack.declare('xl/styles.xml', `${SML_CT}.styles+xml`)
+  pack.declare('xl/sharedStrings.xml', `${SML_CT}.sharedStrings+xml`)
+  for (let k = 1; k <= sheets; k++) pack.declare(`xl/worksheets/sheet${k}.xml`, `${SML_CT}.worksheet+xml`)
+  return pack
+}
+
+/** Writes an XLSX package (workbook, sheets, styles, sharedStrings, and any extra parts already added to `pack`, an `xlsxPack`). */
 export function packXlsx(opts: {
   pack?: OoxmlPack
   sheets: XlsxPackSheet[]
@@ -270,27 +299,26 @@ export function packXlsx(opts: {
   definedNames?: string
   fullCalcOnLoad?: boolean
 }): Promise<Blob> {
-  const pack = opts.pack ?? new OoxmlPack()
+  const pack = opts.pack ?? xlsxPack(opts.sheets.length)
   const wb = new Part('xl/workbook.xml')
   const sheetTags = opts.sheets
     .map((s, k) => {
       const path = `xl/worksheets/sheet${k + 1}.xml`
-      pack.add(path, s.data, `${SML_CT}.worksheet+xml`, s.part)
+      pack.add(path, s.data, undefined, s.part)
       const rid = wb.rel('worksheet', `worksheets/sheet${k + 1}.xml`)
       return `<sheet name="${escAttr(s.name)}" sheetId="${k + 1}"${s.state ? ` state="${s.state}"` : ''} r:id="${rid}"/>`
     })
     .join('')
   wb.rel('styles', 'styles.xml')
   wb.rel('sharedStrings', 'sharedStrings.xml')
-  pack.add('xl/styles.xml', opts.stylesXml, `${SML_CT}.styles+xml`)
-  pack.add('xl/sharedStrings.xml', opts.sharedStringsXml, `${SML_CT}.sharedStrings+xml`)
+  pack.add('xl/styles.xml', opts.stylesXml)
+  pack.add('xl/sharedStrings.xml', opts.sharedStringsXml)
   const pr = opts.date1904 ? '<workbookPr date1904="1"/>' : opts.workbookPr ? '<workbookPr/>' : ''
   const first = opts.firstSheet && opts.firstSheet > 0 ? ` firstSheet="${opts.firstSheet}"` : ''
   const wbXml =
     `${XML_HEAD}<workbook ${SML_NS_R}>${pr}<bookViews><workbookView${first} activeTab="${Math.max(0, opts.activeTab)}"/></bookViews>` +
     `<sheets>${sheetTags}</sheets>${opts.definedNames ?? ''}${opts.fullCalcOnLoad ? '<calcPr fullCalcOnLoad="1"/>' : ''}</workbook>`
-  pack.addPart(wb, wbXml, `${SML_CT}.sheet.main+xml`, true)
-  return pack.pack('xl/workbook.xml', `${SML_CT}.sheet`)
+  return pack.addMain(wb, wbXml).pack()
 }
 
 /** xl/drawings/vmlDrawingN.vml: the note boxes (Excel shows a comment from its shape); shape ids from `block` on */

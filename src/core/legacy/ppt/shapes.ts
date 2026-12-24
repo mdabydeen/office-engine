@@ -3,7 +3,7 @@
  * preset and freeform geometry, fills (solid, gradient, picture), lines, pictures, placeholders, text bodies,
  * click actions. Positions are master units (576 per inch) or a group's child units, scaled to EMU alike.
  */
-import type { Part } from '../../iwork/ooxml'
+import type { Part } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import type { PptDocument, SlideRef } from './document'
 import { adjustments, arcPath, colorRef, freeformPath, isLineType, P, presetOf, Props, readFopt, type BlipStore, type ColorCtx } from './escher'

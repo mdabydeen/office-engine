@@ -44,7 +44,6 @@ function rank(a: Val[], ev: Ev): number {
   return r
 }
 
-/** 2-D data of a criteria/value range argument. */
 /** Value range of SUMIF/AVERAGEIF: resized to the criteria range's shape from its top-left. */
 function resized(v: Val, h: number, w: number, ev: Ev): Value[][] {
   if (v instanceof RangeV) return ev.toArray(new RangeV(v.sheet, v.r0, v.c0, v.r0 + h - 1, v.c0 + w - 1))

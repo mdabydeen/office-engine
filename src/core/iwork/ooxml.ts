@@ -3,8 +3,6 @@ import { isWebImage } from '../opc'
 import type { IworkPackage } from './iwa'
 import type { Msg } from './proto'
 
-export { mediaTypes, Part, XML_HEAD } from '../ooxml'
-
 /** Images copied from the iWork package's Data/ folder into `dir` of the OOXML package. */
 export class Media {
   private names = new Map<number, string>()

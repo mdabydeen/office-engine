@@ -4,7 +4,7 @@ import { rPrSet } from './props'
 import type { RtfReader } from './reader'
 
 export function packDocx(r: RtfReader, wrap?: { before: string; after: string }): Promise<Blob> {
-  const pack = new OoxmlPack()
+  const pack = new OoxmlPack('word/document.xml', `${WML}.document`)
   const doc = r.docPart
   const add = (path: string, type: string, xml: string, part?: typeof doc) => pack.add(path, xml, `${WML}.${type}+xml`, part)
 
@@ -57,6 +57,6 @@ export function packDocx(r: RtfReader, wrap?: { before: string; after: string })
 
   for (const [path, bytes] of r.media.files) pack.addMedia(path, bytes)
   const body = (wrap?.before ?? '') + (r.body.blocks.join('') || '<w:p/>') + (wrap?.after ?? '')
-  pack.addPart(doc, wmlDocumentXml(body, r.finalSect), `${WML}.document.main+xml`, true)
-  return pack.pack('word/document.xml', `${WML}.document`)
+  pack.addMain(doc, wmlDocumentXml(body, r.finalSect))
+  return pack.pack()
 }

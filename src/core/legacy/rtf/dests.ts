@@ -1,5 +1,5 @@
 /** Destinations with content of their own: headers / footers, notes, bookmarks, fields, pictures, shapes. */
-import { Part } from '../../iwork/ooxml'
+import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { HexSink } from './lexer'
 import { type Field, type HfKind, type Item, type Shape, type State, Story } from './model'

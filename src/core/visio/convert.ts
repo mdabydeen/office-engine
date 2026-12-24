@@ -7,7 +7,7 @@
 import { THEME } from '../convert'
 import { fileHex } from '../color'
 import { OoxmlPack, Part, PML_CT, pmlLayoutXml, pmlMasterXml, pmlPresentationXml, pmlSlideXml, THEME_CT } from '../ooxml'
-import { OpcPackage, relsOfType, type Rels } from '../opc'
+import { isWebImage, OpcPackage, relsOfType, type Rels } from '../opc'
 import { escAttr, escText } from '../raw'
 import type { ZipArchive } from '../zip'
 import { apply, mul, placement, roundCorners, sectionPath, subPaths, transform, type Matrix, type SubPath } from './geometry'
@@ -695,7 +695,10 @@ class VisioConverter {
     const SH = Math.max(MIN_SLIDE, maxH * g)
     const mixed = sizes.some((s) => Math.abs(s.w * g - SW) > 0.01 || Math.abs(s.h * g - SH) > 0.01)
 
-    const pack = new OoxmlPack()
+    const pack = new OoxmlPack('ppt/presentation.xml', `${PML_CT}.presentation`)
+    pack.declare('ppt/slideMasters/slideMaster1.xml', `${PML_CT}.slideMaster+xml`)
+    pack.declare('ppt/slideLayouts/slideLayout1.xml', `${PML_CT}.slideLayout+xml`)
+    pack.declare('ppt/theme/theme1.xml', THEME_CT)
     const presRels = new Part('ppt/presentation.xml')
     presRels.rel('slideMaster', 'slideMasters/slideMaster1.xml')
     let sldIds = ''
@@ -747,14 +750,10 @@ class VisioConverter {
       true,
     )
     pack.add('ppt/theme/theme1.xml', THEME, THEME_CT)
-    pack.addPart(
-      presRels,
-      pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(SW), cy: emu(SH) }),
-      `${PML_CT}.presentation.main+xml`,
-      true,
-    )
-    for (const [src, name] of this.media) pack.addMedia(`ppt/media/${name}`, await zip.bytes(src))
-    return pack.pack('ppt/presentation.xml', `${PML_CT}.presentation`)
+    pack.addMain(presRels, pmlPresentationXml({ masterIds: '<p:sldMasterId id="2147483648" r:id="rId1"/>', sldIds, cx: emu(SW), cy: emu(SH) }))
+    // (metafiles and TIFF pictures are listed as unnamed binary data here, as they always were)
+    for (const [src, name] of this.media) pack.addMedia(`ppt/media/${name}`, await zip.bytes(src), isWebImage(name) ? undefined : 'application/octet-stream')
+    return pack.pack()
   }
 }
 

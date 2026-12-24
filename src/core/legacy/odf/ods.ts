@@ -10,7 +10,7 @@
  * last column: those are never expanded. Empty rows below the content are dropped (unless formatted, and few),
  * and a row's last run of empty formatted cells is cut at the sheet's used width (its look kept as the row's).
  */
-import { OoxmlPack, packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, type XlsxPackSheet } from '../../ooxml'
+import { packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
@@ -647,7 +647,7 @@ class OdsConverter {
     this.namedExpressions(child(this.body, 'table:named-expressions'))
     tables.forEach((t, i) => this.namedExpressions(child(t, 'table:named-expressions'), i))
 
-    const pack = new OoxmlPack()
+    const pack = xlsxPack(sheets.length)
     let block = 1
     const packSheets: XlsxPackSheet[] = sheets.map((s, k) => {
       const part = new Part(`xl/worksheets/sheet${k + 1}.xml`)

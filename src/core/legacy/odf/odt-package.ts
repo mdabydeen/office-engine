@@ -153,19 +153,17 @@ export interface PackPart {
 
 /** Writes the DOCX package. */
 export function packDocx(documentXml: string, doc: Part, parts: PackPart[], media: OdtMedia, core: string | undefined): Promise<Blob> {
-  const pack = new OoxmlPack()
-  pack.addPart(doc, documentXml, `${WML}.document.main+xml`, true)
+  const pack = new OoxmlPack('word/document.xml', `${WML}.document`)
   for (const p of parts) {
     pack.add(p.path, p.xml, p.type, p.part)
     if (p.rel) doc.rel(p.rel, p.path.slice(5))
   }
-  // refresh document.xml.rels after part.rel() additions
-  pack.files.set(doc.relsPath, doc.relsXml())
+  pack.addMain(doc, documentXml)
   for (const [name, bytes] of media.files) pack.addMedia(name, bytes)
   let extraRel = ''
   if (core) {
     pack.add('docProps/core.xml', core, 'application/vnd.openxmlformats-package.core-properties+xml')
     extraRel = '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
   }
-  return pack.pack('word/document.xml', `${WML}.document`, extraRel)
+  return pack.pack(extraRel)
 }

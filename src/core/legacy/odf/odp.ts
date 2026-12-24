@@ -49,7 +49,7 @@ const isDefaultName = (s: string | undefined) => !s || /^page\d+$/i.test(s)
 export class OdpConverter {
   private styles: OdpStyles
   private media: Media
-  private pack = new OoxmlPack()
+  private pack = new OoxmlPack('ppt/presentation.xml', `${PML}.presentation`)
   private masters: Master[] = []
   private hidden = new Set<string>()
   private pages: ONode[] = []
@@ -487,9 +487,9 @@ export class OdpConverter {
       const list = [...this.authors].map(([name, a]) => `<p:cmAuthor id="${a.id}" name="${escAttr(name)}" initials="${escAttr(a.initials)}" lastIdx="${a.count}" clrIdx="${a.id % 8}"/>`).join('')
       this.pack.add('ppt/commentAuthors.xml', `${XML_HEAD}<p:cmAuthorLst ${NS}>${list}</p:cmAuthorLst>`, `${PML}.commentAuthors+xml`)
     }
-    this.pack.addPart(pres, pmlPresentationXml({ masterIds, sldIds, cx, cy, notesIds }), `${PML}.presentation.main+xml`, true)
+    this.pack.addMain(pres, pmlPresentationXml({ masterIds, sldIds, cx, cy, notesIds }))
     for (const [name, bytes] of this.media.files) this.pack.addMedia(`ppt/media/${name}`, bytes)
-    return this.pack.pack('ppt/presentation.xml', `${PML}.presentation`)
+    return this.pack.pack()
   }
 }
 
