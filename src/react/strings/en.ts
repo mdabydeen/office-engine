@@ -611,6 +611,18 @@ export const en = {
     notDrawn: 'SVG picture not drawn.',
   },
 
+  /** a protected Word, Excel or PowerPoint file (a PDF's own texts are in `pdf`) */
+  password: {
+    needed: 'This file is protected by a password.',
+    wrong: 'That password is not this file’s: try again.',
+    label: 'Password',
+    open: 'Open',
+    notKept: 'This file is protected by a password. What is saved from here has none.',
+    savedWithout: 'Saved without a password: anyone can open the saved file.',
+    detail: 'Password',
+    detailValue: 'Asked for to open the file; saved files have none',
+  },
+
   pdf: {
     status: (page: number, count: number, locale: string | undefined = undefined) => `Page ${locale ? page.toLocaleString(locale) : page} of ${locale ? count.toLocaleString(locale) : count}`,
     /** the viewer was given no pdf.js (`pdfjs`) */

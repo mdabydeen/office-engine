@@ -607,6 +607,18 @@ export const zhCn: Strings = {
     notDrawn: 'SVG 图片未绘制。',
   },
 
+  /** a protected Word, Excel or PowerPoint file (a PDF's own texts are in `pdf`) */
+  password: {
+    needed: '此文件受密码保护。',
+    wrong: '密码与此文件不符，请重试。',
+    label: '密码',
+    open: '打开',
+    notKept: '此文件受密码保护。在此处保存的文件不带密码。',
+    savedWithout: '已保存，但不带密码：任何人都可以打开保存的文件。',
+    detail: '密码',
+    detailValue: '打开文件时需要；保存的文件不带密码',
+  },
+
   pdf: {
     status: (page: number, count: number, locale: string | undefined = undefined) => `第 ${locale ? page.toLocaleString(locale) : page} 页，共 ${locale ? count.toLocaleString(locale) : count} 页`,
     /** the viewer was given no pdf.js (`pdfjs`) */

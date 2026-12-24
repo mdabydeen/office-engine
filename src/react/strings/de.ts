@@ -592,6 +592,18 @@ export const de: Strings = {
     notDrawn: 'Das SVG-Bild konnte nicht dargestellt werden.',
   },
 
+  /** a protected Word, Excel or PowerPoint file (a PDF's own texts are in `pdf`) */
+  password: {
+    needed: 'Diese Datei ist durch ein Kennwort geschützt.',
+    wrong: 'Das Kennwort ist falsch. Versuchen Sie es erneut.',
+    label: 'Kennwort',
+    open: 'Öffnen',
+    notKept: 'Diese Datei ist durch ein Kennwort geschützt. Hier gespeicherte Dateien haben keines.',
+    savedWithout: 'Ohne Kennwort gespeichert: Jeder kann die gespeicherte Datei öffnen.',
+    detail: 'Kennwort',
+    detailValue: 'Zum Öffnen erforderlich; gespeicherte Dateien haben keines',
+  },
+
   pdf: {
     status: (page: number, count: number, locale: string | undefined = undefined) => `Seite ${page.toLocaleString(locale)} von ${count.toLocaleString(locale)}`,
     noReader: 'Dieser Viewer kann keine PDF-Dateien anzeigen: pdf.js wurde ihm nicht übergeben. Laden Sie die Datei herunter, um sie zu öffnen.',

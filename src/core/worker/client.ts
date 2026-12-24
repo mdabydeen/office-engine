@@ -1,4 +1,5 @@
 import { passwordError } from '../filetype'
+import { isCfb } from '../legacy/cfb'
 import { isWebImage } from '../opc'
 import { pictureUrl } from '../svgfile'
 import type { DocSource } from '../source'
@@ -84,7 +85,8 @@ export class DocumentClient {
     let payload: Blob | ArrayBuffer | string
     if (typeof src === 'string' || src instanceof URL) payload = new URL(String(src), globalThis.location?.href).href
     else if (src instanceof Uint8Array) payload = src.slice().buffer as ArrayBuffer
-    else payload = src
+    // (the worker takes the buffer over: a file that may ask for a password is copied, to be opened again with one)
+    else payload = src instanceof ArrayBuffer && src.byteLength >= 8 && isCfb(new Uint8Array(src, 0, 8)) ? src.slice(0) : src
     // (ending the worker rejects the call below)
     const abort = () => client.destroy()
     if (signal?.aborted) abort()

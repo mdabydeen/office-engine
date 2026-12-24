@@ -130,8 +130,8 @@ const initial: DocViewerProps = {
   onRename: (name) => log({ type: 'rename', name }),
   onClose: q.has('close') ? () => log({ type: 'close' }) : undefined,
   fileMenuItems: q.has('items') ? items : undefined,
-  onLoad: (client) => log({ type: 'load', kind: client.kind, name: client.name, imported: client.info?.imported }),
-  onError: (error) => log({ type: 'error', message: error.message }),
+  onLoad: (client) => log({ type: 'load', kind: client.kind, name: client.name, imported: client.info?.imported, encrypted: client.info?.encrypted }),
+  onError: (error) => log({ type: 'error', message: error.message, code: (error as { code?: string }).code }),
   comments:
     q.get('comments') === '0'
       ? false
