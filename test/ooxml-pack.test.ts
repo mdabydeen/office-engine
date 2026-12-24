@@ -94,9 +94,9 @@ describe('[Content_Types].xml of a converter keeps its bytes', () => {
     ['txt', 'document styles numbering', 'ac4a8874', async () => unzip(await parasToDocx(textToParas('text')))],
     ['blank presentation', 'presentation slideMaster1 slideLayout1-3 slide1 theme1', '3f5149e4', async () => unzip(await blankPptx())],
   ])('%s', async (_, order, checksum, convert) => {
-    const xml = await (await convert()).text(TYPES)
-    expect(listed(xml)).toBe(order)
-    expect(Bun.hash.crc32(xml).toString(16)).toBe(checksum)
+    const zip = await convert()
+    expect(listed(await zip.text(TYPES))).toBe(order)
+    expect(Bun.hash.crc32(await zip.bytes(TYPES)).toString(16)).toBe(checksum)
   })
 })
 

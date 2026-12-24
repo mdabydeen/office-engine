@@ -106,7 +106,7 @@ function rootRelsXml(target: string, extra = ''): string {
  * (`OpcPackage.partKeys`), so a converter whose parts are listed in another order than they are written declares them.
  */
 export class OoxmlPack {
-  readonly files = new Map<string, PartData>()
+  private files = new Map<string, PartData>()
   private overrides = new Map<string, string>()
   private defaults = new Set<string>()
 
@@ -128,7 +128,7 @@ export class OoxmlPack {
   add(path: string, data: PartData, contentType?: string, part?: Part): this {
     this.files.set(path, data)
     if (contentType) this.declare(path, contentType)
-    if (part?.rels.length) this.files.set(part.relsPath, part.relsXml())
+    if (part?.rels.length) this.addRels(part)
     return this
   }
 
@@ -136,15 +136,20 @@ export class OoxmlPack {
   addPart(part: Part, data: PartData, contentType: string, alwaysRels = false): this {
     this.files.set(part.path, data)
     this.declare(part.path, contentType)
-    if (alwaysRels || part.rels.length) this.files.set(part.relsPath, part.relsXml())
+    if (alwaysRels || part.rels.length) this.addRels(part)
+    return this
+  }
+
+  /** writes a part's `.rels` as they are now: a part that gets relationships after it is added has this called last */
+  addRels(part: Part): this {
+    this.files.set(part.relsPath, part.relsXml())
     return this
   }
 
   /** adds the main part with its `.rels`: last, when all its relationships are known */
   addMain(part: Part, data: PartData): this {
     this.files.set(this.main, data)
-    this.files.set(part.relsPath, part.relsXml())
-    return this
+    return this.addRels(part)
   }
 
   /** registers a `<Default>` extension (e.g. `vml`, `png`) */

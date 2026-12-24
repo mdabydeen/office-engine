@@ -743,7 +743,7 @@ export class KeynoteConverter {
     })
     if (!layouts.size) layoutOf(undefined)
     presRels.rel('theme', 'theme/theme1.xml')
-    for (const part of layoutParts) pack.files.set(part.relsPath, part.relsXml())
+    for (const part of layoutParts) pack.addRels(part)
 
     const master = new Part('ppt/slideMasters/slideMaster1.xml')
     const layoutIds = layoutParts.map((_, k) => `<p:sldLayoutId id="${2147483649 + k}" r:id="${master.rel('slideLayout', `../slideLayouts/slideLayout${k + 1}.xml`)}"/>`).join('')

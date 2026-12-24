@@ -333,7 +333,7 @@ export class PptConverter {
         part.rel('notesSlide', `../notesSlides/notesSlide${n}.xml`)
       }
     }
-    this.pack.files.set(part.relsPath, part.relsXml())
+    this.pack.addRels(part)
     return { notes }
   }
 
