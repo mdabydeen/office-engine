@@ -19,11 +19,16 @@ export function inlineSpec(x: Inline): SpecRun {
     default:
       if (x.src) return { obj: 'copy', src: x.src, ...(x.tc ? { tc: x.tc } : {}) }
       // a pasted formula: made from its TeX
-      return x.t === 'ref' && x.math ? { obj: 'math', math: x.math, ...(x.tc ? { tc: x.tc } : {}) } : { text: '' }
+      if (x.t === 'ref' && x.math) return { obj: 'math', math: x.math, ...(x.tc ? { tc: x.tc } : {}) }
+      // a pasted symbol character (its source run is another document's): written as a w:sym again, with its font
+      return x.t === 'ref' && x.sym ? { obj: 'sym', sym: x.sym, ...(x.tc ? { tc: x.tc } : {}) } : { text: '' }
   }
 }
 
 /** Write-back spec for a paragraph (all page-break parts sharing one pid). */
+/** the w:id a tracked change the editor made is written with until the save numbers it (see `numberChanges`) */
+export const TRACK_SLOT = 'tc:'
+
 export function paraSpec(parts: Paragraph[]): ParaSpec {
   const p0 = parts[0]
   return {

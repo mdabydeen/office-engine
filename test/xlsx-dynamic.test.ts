@@ -255,6 +255,37 @@ describe('dynamic array formulas', () => {
     expect(cellXml(again, 'C2')).not.toContain('<v>')
   })
 
+  test('a save changes nothing of the workbook: every save writes the record of dynamic arrays again, the same', async () => {
+    const edit = async (o: Awaited<ReturnType<typeof openBook>>) => {
+      await o.set(0, 'C1', '=FILTER(A1:A3,A1:A3>4)')
+    }
+    const base = await book({ sheets: [{ name: 'S', rows: rows([[5], [1], [7]]) }] })
+    const [o, never] = [await openBook(base), await openBook(base)]
+    await edit(o)
+    await edit(never)
+    const first = await o.save()
+    const second = await o.save()
+    // (a copy that saved, and one that did not, hold the same workbook)
+    await o.set(0, 'A2', '9')
+    await never.set(0, 'A2', '9')
+    const third = await o.save()
+    const other = await never.save()
+    for (const s of [first, second, third, other]) {
+      expect(await s.text('xl/metadata.xml')).toContain('fDynamic="1"')
+      expect((await s.text('xl/metadata.xml')).match(/<bk>/g)?.length).toBe(2)
+      expect(cellXml(await s.text(SHEET), 'C1')).toContain('cm="1"')
+    }
+    for (const p of [SHEET, 'xl/metadata.xml', '[Content_Types].xml', 'xl/_rels/workbook.xml.rels', 'xl/workbook.xml']) {
+      expect(await second.text(p)).toBe(await first.text(p))
+      expect(await third.text(p)).toBe(await other.text(p))
+    }
+    // the formula taken away, the next file has no record of them: as one of a workbook that never had any
+    await o.set(0, 'C1', '')
+    const plain = await o.save()
+    expect(plain.has('xl/metadata.xml')).toBe(false)
+    expect(await plain.text('[Content_Types].xml')).not.toContain('metadata')
+  })
+
   test('an array formula entered over a range keeps its cells', async () => {
     const sheet = `<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f t="array" ref="B1:B3">A1:A3*2</f><v>2</v></c></row><row r="2"><c r="A2"><v>2</v></c><c r="B2"><v>4</v></c></row><row r="3"><c r="A3"><v>3</v></c><c r="B3"><v>6</v></c></row>`
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: sheet }] }))

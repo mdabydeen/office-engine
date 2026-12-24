@@ -86,9 +86,9 @@ export interface ParaStyle {
 export type SrcRef = [pid: number, run: number, obj?: number]
 
 /** run children that become an object of their own in the model (local names) */
-export const RUN_OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference'])
+export const RUN_OBJECTS: ReadonlySet<string> = new Set(['drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference', 'sym'])
 /** run children that become text in the model (local names) */
-export const RUN_TEXT: ReadonlySet<string> = new Set(['t', 'delText', 'tab', 'br', 'cr', 'noBreakHyphen', 'softHyphen', 'sym'])
+export const RUN_TEXT: ReadonlySet<string> = new Set(['t', 'delText', 'tab', 'br', 'cr', 'noBreakHyphen', 'softHyphen'])
 
 /**
  * Direct formatting changed by the user (written back as explicit run properties).
@@ -137,7 +137,7 @@ export type Inline =
       d?: RunSet
       cm?: string[]
       tc?: TrackMark
-      /** what the source run's properties hold that `s` does not (language, character style…): runs differing in it are not merged */
+      /** the source run's own properties (all of them, a signature) and wrappers: runs differing in it are not merged, however alike they look */
       rp?: string
       /** the text is the result of a field the PDF layout works out again (PAGEREF, DATE…): the field's instruction */
       fld?: string
@@ -175,7 +175,17 @@ export type Inline =
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written
    */
   /** `fld`: a simple field the PDF layout works out again (PAGEREF, DATE…), by its instruction */
-  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; note?: NoteRef; fld?: string }
+  | { t: 'ref'; text: string; s: RunStyle; src?: SrcRef; tc?: TrackMark; math?: TexMath; ptab?: PTab; note?: NoteRef; fld?: string; sym?: SymChar }
+
+/**
+ * A symbol character (w:sym): a glyph of a symbol font picked by its code, not a letter. `char` is the code as the file
+ * has it ("F0E0" is Wingdings' arrow, which reads as "à" in any other font), so it is written back as it was and never
+ * turned into text; the object shows the glyph in its font and counts as one character when editing.
+ */
+export interface SymChar {
+  font?: string
+  char: string
+}
 
 /** a footnote / endnote reference: the kind and the note's w:id */
 export type NoteRef = ['foot' | 'end', string]
@@ -335,6 +345,8 @@ export type SpecRun =
   | { obj: 'field'; kind: 'PAGE' | 'NUMPAGES'; instr?: string; set?: RunSet; cm?: string[] }
   /** a TeX formula with no source run (pasted): written as a new equation */
   | { obj: 'math'; math: TexMath; cm?: string[]; tc?: TrackMark }
+  /** a symbol character with no source run (pasted from another document): written as a new w:sym */
+  | { obj: 'sym'; sym: SymChar; cm?: string[]; tc?: TrackMark }
 
 export interface ParaSpec {
   pid: number
@@ -374,8 +386,14 @@ export interface TableSpec {
 export interface TableOp {
   tid: number
   item?: number
-  /** paragraph the (new) table follows */
+  /** the block a table new to the file follows: a paragraph, or a table new to the file too (by its `tid`) */
   anchor?: number
+  /**
+   * The block it comes before (as `anchor`), taken when there is no `anchor` or the worker has no place for it: the
+   * block before the table has none of its own among the body's paragraphs (a table of the file), so the table goes in
+   * front of the one after it, not after the paragraph before that table
+   */
+  before?: number
   /** null deletes the table */
   spec: TableSpec | null
   /** paragraphs of the table whose re-converted blocks to return (after style / list changes), as `EditOp.want` */

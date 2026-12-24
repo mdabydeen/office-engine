@@ -7,7 +7,7 @@ import type { PresentationMeta, ShapeOp, SlideOp } from '../core/pptx/types'
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import { getHost, onLocal } from './hosts'
-import { conflictsP, transformP, type POp, type PSlideOp } from './pptx-ops'
+import { conflictsP, newShapeId, transformP, type POp, type PSlideOp } from './pptx-ops'
 import type { PptxCollabResult } from './pptx-worker'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, revertComment, type CommentOp } from './comments'
@@ -41,8 +41,8 @@ export class PptxCollab implements Adapter<POp> {
   onPresence?: (p: PptxPresence) => void
   private undoStack: string[] = []
   private redoStack: string[] = []
-  /** this client's image relationship id → image key */
-  private ridKey = new Map<string, string>()
+  /** this client's image relationships (slide path + id: an id names a relationship of one slide) → image key and part */
+  private ridKey = new Map<string, { key: string; media?: string }>()
   private offLocal: () => void
 
   constructor(private client: DocumentClient) {
@@ -82,15 +82,22 @@ export class PptxCollab implements Adapter<POp> {
       case 'pptx.setText':
         return this.local({ t: 'text', id: this.id(), slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3] }).then((r) => (r as PptxCollabResult).model)
       case 'pptx.shapes': {
-        const ops = (a[1] as ShapeOp[]).map((o) => (o.op === 'insert' && o.rid && this.ridKey.has(o.rid) ? { ...o, rid: undefined, key: this.ridKey.get(o.rid) } : o))
-        return this.local({ t: 'shapes', id: this.id(), slide: this.path(a[0]), ops }).then((r) => (r as PptxCollabResult).model)
+        // a new shape's id is chosen here, once: later edits of it (same burst, before the hub's order is known) name it
+        const slide = this.path(a[0])
+        const ops = (a[1] as ShapeOp[]).map((o) => {
+          const k = o.op === 'insert' && o.rid ? this.ridKey.get(`${slide}\n${o.rid}`) : undefined
+          const x = o.op === 'insert' && k ? { ...o, rid: undefined, key: k.key, ...(k.media ? { media: k.media } : {}) } : o
+          return x.op === 'insert' || x.op === 'duplicate' ? { ...x, id: newShapeId() } : x
+        })
+        return this.local({ t: 'shapes', id: this.id(), slide, ops }).then((r) => (r as PptxCollabResult).model)
       }
       case 'pptx.image': {
         const key = `${this.id()}`
         const bytes = new Uint8Array((a[1] as ArrayBuffer).slice(0))
-        return this.submit({ t: 'image', id: key, key, slide: this.path(a[0]), bytes, ext: a[2] }).then((r) => {
-          const rid = (r as PptxCollabResult).rid
-          if (rid) this.ridKey.set(rid, key)
+        const slide = this.path(a[0])
+        return this.submit({ t: 'image', id: key, key, slide, bytes, ext: a[2] }).then((r) => {
+          const { rid, media } = r as PptxCollabResult
+          if (rid) this.ridKey.set(`${slide}\n${rid}`, { key, media })
           return rid
         })
       }
@@ -159,8 +166,25 @@ export class PptxCollab implements Adapter<POp> {
   }
 
   async apply(op: POp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
-    if (op.t === 'comment') return applyComment(this.client, op)
-    const { res, rec } = await this.client.direct('collab.pptx.apply', op)
+    if (op.t === 'comment') {
+      // a thread on a slide that is gone, a reply to a thread that is gone (a slide's deletion takes its comments): not
+      // brought back, the same on every replica whichever of the two it applied first
+      const c = op.c
+      if (c?.at && 'slide' in c.at && !this.meta.slides.some((s) => s.path === (c.at as { slide: string }).slide)) return {}
+      if (c?.parent && !(await this.client.direct('comments.list')).some((x) => x.id === c.parent)) return {}
+      return applyComment(this.client, op)
+    }
+    const { res, rec, carried } = await this.client.direct('collab.pptx.apply', op)
+    // What goes to the room is what the operation did here, as content: the paragraphs a text edit wrote (its
+    // references mean something in this copy only), what an operation taken back had changed (the others may hold no
+    // record of it)
+    // An edit that did nothing here (its shape is gone, this copy holds no record of the operation to take back) says
+    // so, and does nothing anywhere: applied by the others from what they hold, it would be applied by some of them.
+    if (kind === 'local' && op.t === 'text' && !op.xml) {
+      op.xml = carried?.xml ?? []
+      delete op.paras
+    }
+    if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null
     if (op.t === 'slides') {
       this.undoStack = []
       this.redoStack = []
@@ -168,6 +192,11 @@ export class PptxCollab implements Adapter<POp> {
     }
     if (kind !== 'local') this.client.notify('collab:pptx', res)
     return { result: res, undo: rec }
+  }
+
+  /** the presentation's fingerprint, for the divergence check (see `Adapter.digest`) */
+  async digest(): Promise<string | undefined> {
+    return (await this.client.direct('collab.digest')) ?? undefined
   }
 
   async revert(undo: unknown) {

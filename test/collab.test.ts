@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { CollabHub } from '../src/collab/hub'
 import { CollabSession, type Adapter } from '../src/collab/session'
 import { MemoryTransport, type Transport } from '../src/collab/transport'
-import { PEER_COLORS, type ClientMsg, type HubMsg } from '../src/collab/protocol'
+import { OPS_REV, PEER_COLORS, type ClientMsg, type HubMsg } from '../src/collab/protocol'
 import { decode, encode } from '../src/collab/codec'
 
 type TOp = { t: 'ins'; at: number; s: string } | { t: 'del'; at: number; n: number } | { t: 'set'; k: string; v: number } | { t: 'clear' }
@@ -12,7 +12,9 @@ class TextAdapter implements Adapter<TOp> {
   text = ''
   regs: Record<string, number> = {}
   transform(op: TOp, p: TOp): TOp | null {
-    if (p.t === 'clear') return op.t === 'set' ? op : null
+    // (text typed at the same moment as a clear is kept, at the start of what is left: a toy rule, but one that keeps
+    // what a user typed while their own clear was on its way to the hub)
+    if (p.t === 'clear') return op.t === 'set' ? op : op.t === 'ins' ? { ...op, at: 0 } : null
     if (op.t === 'set' || op.t === 'clear') return op
     if (p.t === 'ins') {
       if (op.t === 'ins') return op.at >= p.at ? { ...op, at: op.at + p.s.length } : op
@@ -44,7 +46,7 @@ class TextAdapter implements Adapter<TOp> {
     this.text = s.text
     this.regs = s.regs
   }
-  pessimistic(op: TOp) {
+  pessimistic(op: TOp): boolean {
     return op.t === 'clear'
   }
 }
@@ -203,7 +205,7 @@ describe('collab', () => {
       expect(() => send(bad)).not.toThrow()
       expect(got).toEqual([{ t: 'error', message: 'Malformed message' }])
     }
-    send({ t: 'hello', room: 'w', user: { name: 42, color: 'url(https://example.com/x)' } })
+    send({ t: 'hello', room: 'w', user: { name: 42, color: 'url(https://example.com/x)' }, rev: OPS_REV })
     await sleep(5)
     const welcome = got.find((m) => m.t === 'welcome')
     expect(welcome).toBeDefined()
@@ -267,6 +269,37 @@ describe('collab', () => {
     await settle([a.session, b.session])
     expect(a.adapter.text).toBe('X!')
     expect(b.adapter.text).toBe('X!')
+    a.session.close()
+    b.session.close()
+  })
+
+  test('local ops made while a pessimistic op waits for the hub are moved past it before they are sent', async () => {
+    // a pessimistic insert at the start (like a row inserted above): text typed meanwhile was typed on the document
+    // without it, and must land where it was typed — after it, not as many characters too early
+    class Inserts extends TextAdapter {
+      override pessimistic(op: TOp): boolean {
+        return op.t === 'clear' || (op.t === 'ins' && op.s.startsWith('#'))
+      }
+    }
+    const hub = new CollabHub()
+    const open = (name: string, delay: number) => {
+      const adapter = new Inserts()
+      return { adapter, session: new CollabSession<TOp>(new MemoryTransport(hub, () => delay), adapter, { room: 'p', user: { name } }) }
+    }
+    const a = open('Ann', 6)
+    const b = open('Bob', 0)
+    await settle([a.session, b.session])
+    await a.session.submit({ t: 'ins', at: 0, s: 'abcdef' })
+    await settle([a.session, b.session])
+    // a batch on its way, then the insert behind it, then typing: the insert must not be sent with the typing after it
+    void a.session.submit({ t: 'ins', at: 6, s: '.' })
+    const inserted = a.session.submit({ t: 'ins', at: 0, s: '##' })
+    await a.session.submit({ t: 'ins', at: 3, s: 'X' })
+    expect(a.adapter.text).toBe('abcXdef.')
+    await inserted
+    await settle([a.session, b.session])
+    expect(a.adapter.text).toBe('##abcXdef.')
+    expect(b.adapter.text).toBe('##abcXdef.')
     a.session.close()
     b.session.close()
   })

@@ -14,19 +14,21 @@
  *
  * WebSocket   ws://host/collab                      hub protocol (src/collab/protocol.ts)
  * PUT         /rooms/:room/file  (body = file)      sets the room's document (starts a new history)
- * GET         /rooms/:room                          { name, size, seq, snapshot, peers }: open `file?seq=<snapshot>`, join with base = snapshot
+ * GET         /rooms/:room                          { name, size, seq, snapshot, peers }: open `file?base=<snapshot>`, join with base = snapshot
+ * GET / HEAD  /rooms/:room/file?base=S             the file to open to join from snapshot S, header X-Collab-Base: S. A DOCX
+ *                                                   room's is its upload, which the hub's welcome brings to S (`Snapshot.init`)
  * GET / HEAD  /rooms/:room/file?seq=N              the document at N, header X-Collab-Seq, Range support. N between snapshots
- *                                                   is materialized on demand (version history). Without `seq`: the uploaded
- *                                                   file (seq 0), for clients that don't pass `base`
+ *                                                   is materialized on demand (version history). Without `seq` or `base`: the
+ *                                                   uploaded file (seq 0), for clients that don't pass `base`
  * GET         /rooms/:room/history[?after=N]        { seq, snapshots: [{ seq, size, time }], edits: [{ seq, time, user }] }
  */
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { S3Client } from 'bun'
 import { decode, encode } from '../src/collab/codec'
 import { compact } from '../src/collab/compact'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
-import type { Batch, ClientMsg } from '../src/collab/protocol'
+import type { Batch, ClientMsg, Snapshot } from '../src/collab/protocol'
 import { MemoryBlobStore, RoomStore, type BlobStore, type RoomHead } from '../src/collab/store'
 import { DocumentClient } from '../src/core/worker/client'
 
@@ -45,10 +47,28 @@ function dirStore(dir: string): BlobStore {
       return (await f.exists()) ? new Uint8Array(await f.arrayBuffer()) : null
     },
     async put(key, data) {
+      // stored means on the disk: the bytes, then the name (a power cut after a rename the disk had not written left
+      // an empty head.json, and a room that no longer loads)
       const path = join(dir, key)
       mkdirSync(dirname(path), { recursive: true })
-      await Bun.write(path + '.tmp', data)
+      const fd = openSync(path + '.tmp', 'w')
+      try {
+        for (let at = 0; at < data.length; ) at += writeSync(fd, data, at)
+        fsyncSync(fd)
+      } finally {
+        closeSync(fd)
+      }
       renameSync(path + '.tmp', path)
+      try {
+        const dfd = openSync(dirname(path), 'r')
+        try {
+          fsyncSync(dfd)
+        } finally {
+          closeSync(dfd)
+        }
+      } catch {
+        // (a directory cannot be opened to be synced everywhere: Windows)
+      }
     },
     async list(prefix) {
       const base = prefix.slice(0, prefix.lastIndexOf('/') + 1)
@@ -106,27 +126,59 @@ const store = new RoomStore(BUCKET ? s3Store(BUCKET) : DATA ? dirStore(DATA) : n
 /** documents are rebuilt on a worker thread: big sheets don't stall the sockets */
 const worker = () => new Worker(join(import.meta.dir, '../src/core/worker/worker.ts'), { type: 'module' })
 
-/** the document at `upTo`: the stored snapshot `from` + the batches after it */
-async function materialize(room: string, epoch: string, from: number, batches: Batch[]) {
-  const [meta, bytes] = await Promise.all([store.snapshot(room, from, epoch), store.file(room, from, epoch)])
-  if (!meta || !bytes) throw new Error(`snapshot ${from} of ${room} is missing`)
-  const client = await DocumentClient.open(new Blob([bytes as BlobPart]), { worker })
+/** the file to open to join from (or replay onto) snapshot `seq`: its own, or the upload for one that has `init` */
+async function baseFile(room: string, seq: number, epoch: string): Promise<{ meta: Snapshot; bytes: Uint8Array } | null> {
+  const meta = await store.snapshot(room, seq, epoch)
+  const bytes = meta && (await store.file(room, meta.init ? 0 : seq, epoch))
+  return meta && bytes ? { meta, bytes } : null
+}
+
+/**
+ * The document built headlessly from the stored snapshot `from` + the batches after it, handed to `use`. `asBase`: it
+ * is to be a snapshot clients join from (a DOCX one's `init` is checked on another copy of the upload: see `compact`).
+ */
+async function replay<T>(room: string, epoch: string, from: number, batches: Batch[], use: (client: DocumentClient, snap: Snapshot) => Promise<T>, asBase = false): Promise<T> {
+  const base = await baseFile(room, from, epoch)
+  if (!base) throw new Error(`snapshot ${from} of ${room} is missing`)
+  const open = () => DocumentClient.open(new Blob([base.bytes as BlobPart]), { worker })
+  const client = await open()
   try {
-    if (client.kind === 'docx') throw new NoSnapshots()
-    const snap = await compact(client, { from: meta, batches })
-    const file = new Uint8Array(await (await client.call('save')).arrayBuffer())
-    return { snap, file }
+    return await use(client, await compact(client, { from: base.meta, batches, ...(asBase ? { fresh: open } : {}) }))
   } finally {
     client.destroy()
   }
 }
 
-/** DOCX edits live in the view's editor: those rooms keep replaying from the upload */
-class NoSnapshots extends Error {}
+/** the document at `upTo`: the stored snapshot `from` + the batches after it (`asBase`: see `replay`) */
+function materialize(room: string, epoch: string, from: number, batches: Batch[], asBase = false) {
+  return replay(room, epoch, from, batches, async (client, snap) => ({ snap, file: new Uint8Array(await (await client.call('save')).arrayBuffer()) }), asBase)
+}
+
+/**
+ * The fingerprint of the room's document after `seq` as its stored log builds it, for the hub to settle copies that
+ * disagree with no majority (see `HubOptions.arbiter`): the nearest snapshot at or below `seq` + the stored batches.
+ * Nothing when that cannot be built (a log cut above `seq`): the hub then tells every copy of the split.
+ */
+async function arbiter(room: string, seq: number): Promise<string | undefined> {
+  const head = await store.head(room)
+  if (!head) return undefined
+  await store.flush(room)
+  const base = (await store.versions(room, head.epoch)).filter((v) => v.seq <= seq).pop()
+  if (!base) return undefined
+  const batches = await store.batches(room, base.seq, seq, head.epoch)
+  if (batches.length !== seq - base.seq) return undefined
+  try {
+    const d = await replay(room, head.epoch, base.seq, batches, (client) => client.direct('collab.digest'))
+    console.log(`[arbiter] ${room} @${seq}: ${d ?? 'no fingerprint'}`)
+    return d ?? undefined
+  } catch (e) {
+    console.error(`[arbiter] ${room} @${seq}:`, e)
+    return undefined
+  }
+}
 
 const running = new Map<string, Promise<void>>()
 const again = new Set<string>()
-const unsupported = new Set<string>()
 
 /** takes a snapshot of a loaded room (one at a time per room) */
 function snapshot(room: string): Promise<void> {
@@ -138,17 +190,15 @@ function snapshot(room: string): Promise<void> {
   const p = (async () => {
     const r = hub.rooms.get(room)
     const head = await store.head(room)
-    if (!r || !head || r.seq <= head.seq || r.start > head.seq || unsupported.has(head.epoch)) return
+    if (!r || !head || r.published <= head.seq || r.start > head.seq) return
     const t0 = performance.now()
-    const { snap, file } = await materialize(room, head.epoch, head.seq, r.log.filter((b) => b.seq > head.seq))
+    // the batches the clients have, which are stored: not those still waiting to be
+    const { snap, file } = await materialize(room, head.epoch, head.seq, r.log.filter((b) => b.seq > head.seq && b.seq <= r.published), true)
     const next = await store.save(room, head, { ...snap, sites: r.nextSite }, file)
     if (next && hub.rooms.get(room) === r) hub.snapshot(room, snap)
     if (next) console.log(`[snapshot] ${room} @${snap.seq} (${(file.length / 1024).toFixed(0)} KB, ${Math.round(performance.now() - t0)} ms)`)
   })()
-    .catch(async (e) => {
-      if (e instanceof NoSnapshots) unsupported.add((await store.head(room))?.epoch ?? '')
-      else console.error(`[snapshot] ${room}:`, e)
-    })
+    .catch((e) => console.error(`[snapshot] ${room}:`, e))
     .finally(() => {
       running.delete(room)
       if (again.delete(room)) void snapshot(room)
@@ -160,11 +210,15 @@ function snapshot(room: string): Promise<void> {
 const latest = (room: string) => Math.max(0, ...(hub.rooms.get(room)?.snaps.keys() ?? []))
 
 const hub = new CollabHub({
+  // sent to the clients once stored (see HubOptions.onBatch)
   onBatch: (room, b) => {
-    store.append(room, b)
-    if (SNAPSHOT_EVERY > 0 && b.seq - latest(room) >= SNAPSHOT_EVERY) void snapshot(room)
+    const stored = store.append(room, b)
+    if (SNAPSHOT_EVERY > 0 && b.seq - latest(room) >= SNAPSHOT_EVERY) void stored.then(() => snapshot(room))
+    return stored
   },
   loadLog: (room) => store.load(room),
+  // copies that disagree with no majority (two, one each) are settled by the room's own log, not by either of them
+  arbiter,
   onIdle: (room) => {
     void snapshot(room)
       .then(() => store.flush(room))
@@ -182,20 +236,14 @@ async function documentAt(room: string, head: RoomHead, seq: number): Promise<Ui
   let bytes = files.get(key)
   if (!bytes) {
     bytes = (await store.file(room, seq, head.epoch)) ?? undefined
-    if (!bytes && !unsupported.has(head.epoch)) {
+    if (!bytes) {
       // between snapshots: the nearest older snapshot + stored batches
       await store.flush(room)
       const base = (await store.versions(room, head.epoch)).filter((v) => v.seq <= seq).pop()
       if (!base) return null
       const batches = await store.batches(room, base.seq, seq, head.epoch)
       if (batches.length !== seq - base.seq) return null
-      try {
-        bytes = (await materialize(room, head.epoch, base.seq, batches)).file
-      } catch (e) {
-        if (!(e instanceof NoSnapshots)) throw e
-        unsupported.add(head.epoch)
-        return null
-      }
+      bytes = (await materialize(room, head.epoch, base.seq, batches)).file
     }
     if (!bytes) return null
     files.set(key, bytes)
@@ -210,7 +258,7 @@ const CORS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, PUT, OPTIONS',
   'Access-Control-Allow-Headers': 'Range, Content-Type, X-File-Name',
-  'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, X-File-Name, X-Collab-Seq, ETag',
+  'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges, X-File-Name, X-Collab-Seq, X-Collab-Base, ETag',
 }
 
 type WsData = { conn?: HubConnection }
@@ -241,7 +289,7 @@ Bun.serve<WsData>({
     const head = await store.head(room)
     if (!head) return new Response('No file for this room', { status: 404, headers: CORS })
     const r = hub.rooms.get(room)
-    const seq = r?.seq ?? (await store.batches(room, head.seq)).at(-1)?.seq ?? head.seq
+    const seq = r?.published ?? (await store.batches(room, head.seq)).at(-1)?.seq ?? head.seq
 
     if (!what) return Response.json({ name: head.name, size: head.size, seq, snapshot: head.seq, peers: r?.peers.size ?? 0 }, { headers: CORS })
 
@@ -252,9 +300,13 @@ Bun.serve<WsData>({
       return Response.json({ seq, snapshots: await store.versions(room), edits }, { headers: CORS })
     }
 
-    // no `seq`: the original upload, which is what a client joining without `base` expects
-    const at = url.searchParams.has('seq') ? Number(url.searchParams.get('seq')) : 0
-    if (!Number.isInteger(at) || at < 0 || at > seq) return new Response('No such version', { status: 404, headers: CORS })
+    // `base`: the file to open to join from that snapshot (a DOCX room's: the upload, see `Snapshot.init`); `seq`: the
+    // document at that point; neither: the original upload, which is what a client joining without `base` expects
+    const joining = url.searchParams.has('base')
+    const n = Number(url.searchParams.get(joining ? 'base' : 'seq') ?? 0)
+    if (!Number.isInteger(n) || n < 0 || n > seq) return new Response('No such version', { status: 404, headers: CORS })
+    const at = joining ? await store.opens(room, n, head.epoch) : n
+    if (at === null) return new Response('No snapshot to join from at this point', { status: 404, headers: CORS })
     const bytes = await documentAt(room, head, at)
     if (!bytes) return new Response('Version no longer available', { status: 410, headers: CORS })
     const headers: Record<string, string> = {
@@ -262,7 +314,7 @@ Bun.serve<WsData>({
       'Accept-Ranges': 'bytes',
       'Content-Type': head.type,
       'X-File-Name': encodeURIComponent(head.name),
-      'X-Collab-Seq': String(at),
+      ...(joining ? { 'X-Collab-Base': String(n) } : { 'X-Collab-Seq': String(at) }),
       ETag: `"${head.epoch}-${at}"`,
       'Cache-Control': 'no-store',
     }
@@ -302,7 +354,11 @@ Bun.serve<WsData>({
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    void store.flush().finally(() => process.exit(0))
+    // (what is not stored by then was not sent to anyone: its authors still hold it and send it again)
+    void store.flush().then(
+      () => process.exit(0),
+      () => process.exit(1),
+    )
   })
 }
 

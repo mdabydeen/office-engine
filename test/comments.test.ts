@@ -1,57 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { Engine } from '../src/core/worker/engine'
 import { paraSpec } from '../src/core/docx/spec'
-import type { Block, Inline, Paragraph } from '../src/core/docx/types'
+import type { Block, EditResult, Inline, Paragraph } from '../src/core/docx/types'
 import type { DocComment } from '../src/core/comments'
 import { threadsOf } from '../src/core/comments'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { rebuildZip } from '../src/core/zipwrite'
-
-const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
-
-/** a document the way Word writes comments: a thread with a reply, a resolved one spanning two paragraphs, one without a range */
-export function wordDocx(opts: { extended?: boolean; body?: (ref: (id: number) => string) => string } = {}): Promise<Blob> {
-  const ext = opts.extended ?? true
-  const files = new Map<string, string>()
-  files.set(
-    '[Content_Types].xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>${ext ? '<Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/><Override PartName="/word/commentsIds.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsIds+xml"/>' : ''}</Types>`,
-  )
-  files.set('_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`)
-  files.set(
-    'word/_rels/document.xml.rels',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>${ext ? '<Relationship Id="rId10" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/><Relationship Id="rId11" Type="http://schemas.microsoft.com/office/2016/09/relationships/commentsIds" Target="commentsIds.xml"/>' : ''}</Relationships>`,
-  )
-  const ref = (id: number) => `<w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="${id}"/></w:r>`
-  files.set(
-    'word/document.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W} ${W14}><w:body>` +
-      (opts.body?.(ref) ??
-      `<w:p w14:paraId="00000001"><w:r><w:t xml:space="preserve">Hello </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>brave new</w:t></w:r><w:commentRangeEnd w:id="0"/>${ref(0)}<w:commentRangeEnd w:id="1"/>${ref(1)}<w:r><w:t xml:space="preserve"> </w:t></w:r><w:commentRangeStart w:id="3"/><w:r><w:t>world</w:t></w:r>${ref(2)}</w:p>` +
-      `<w:p w14:paraId="00000002"><w:r><w:t>Second</w:t></w:r><w:commentRangeEnd w:id="3"/>${ref(3)}<w:r><w:t xml:space="preserve"> line</w:t></w:r></w:p>` +
-      `<w:p w14:paraId="00000003"><w:r><w:t>Third</w:t></w:r></w:p>`) +
-      `<w:sectPr/></w:body></w:document>`,
-  )
-  const cm = (id: number, author: string, para: string, text: string) =>
-    `<w:comment w:id="${id}" w:author="${author}" w:date="2026-11-01T10:0${id}:00Z" w:initials="${author[0]}"><w:p w14:paraId="${para}" w14:textId="77777777"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr><w:r><w:annotationRef/></w:r><w:r><w:t>${text}</w:t></w:r></w:p></w:comment>`
-  files.set(
-    'word/comments.xml',
-    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments ${W} ${W14}>${cm(0, 'Ann', 'AAAA0001', 'Is this right?')}${cm(1, 'Bob', 'AAAA0002', 'Yes')}${cm(2, 'Ann', 'AAAA0003', 'Point')}${cm(3, 'Cid', 'AAAA0004', 'Spans two')}</w:comments>`,
-  )
-  if (ext) {
-    files.set(
-      'word/commentsExtended.xml',
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="AAAA0001" w15:done="0"/><w15:commentEx w15:paraId="AAAA0002" w15:paraIdParent="AAAA0001" w15:done="0"/><w15:commentEx w15:paraId="AAAA0003" w15:done="0"/><w15:commentEx w15:paraId="AAAA0004" w15:done="1"/></w15:commentsEx>`,
-    )
-    files.set(
-      'word/commentsIds.xml',
-      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w16cid:commentsIds xmlns:w16cid="http://schemas.microsoft.com/office/word/2016/wordml/cid"><w16cid:commentId w16cid:paraId="AAAA0001" w16cid:durableId="1A2B3C01"/><w16cid:commentId w16cid:paraId="AAAA0002" w16cid:durableId="1A2B3C02"/><w16cid:commentId w16cid:paraId="AAAA0003" w16cid:durableId="1A2B3C03"/><w16cid:commentId w16cid:paraId="AAAA0004" w16cid:durableId="1A2B3C04"/></w16cid:commentsIds>`,
-    )
-  }
-  return rebuildZip(null, files as Map<string, string>, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
-}
+import { wordDocx } from './comments-builder'
 
 async function openDocx(src: Blob) {
   const events: { event: string; data: any }[] = []
@@ -168,14 +124,21 @@ describe('docx comments', () => {
     await engine.call('docx.edit', [{ anchor: last.pid, list: [paraSpec([{ ...last, runs: [{ t: 'text', text: 'Other edited', s: {} }], edited: true }])] }])
     const out = (await engine.call('save', [])) as Blob
     const doc = (await partText(out, 'word/document.xml'))!
-    // the text of the reference runs is still there, once, with its formatting; each thread has one reference
-    expect(doc).toContain('<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> kept before</w:t><w:t xml:space="preserve"> kept after</w:t></w:r>')
-    expect(doc).toContain('<w:r><w:t>point</w:t><w:tab/><w:t>tail</w:t></w:r>')
+    // the text of the reference runs is still there, once, with its formatting; each thread has one reference (its
+    // marks as the file has them: the run keeps its reference)
+    expect(doc).toContain('<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> kept before</w:t><w:commentReference w:id="0"/><w:t xml:space="preserve"> kept after</w:t></w:r>')
+    expect(doc).toContain('<w:r><w:t>point</w:t><w:commentReference w:id="2"/><w:tab/><w:t>tail</w:t></w:r>')
     expect(doc.match(/commentReference/g)?.length).toBe(2)
     const re = await openDocx(out)
     expect(paras(re.blocks).map(textOf)).toEqual(['marked kept before kept after', 'point\ttail', 'Other edited'])
     expect(re.list.map((c) => c.text)).toEqual(expect.arrayContaining(['Is this right?', 'Point']))
     expect(covered(re.blocks, '10000000')).toEqual(['marked'])
+    // a reply: the thread's marks are written again, the reference out of the run, its text left there once
+    await engine.call('comments.set', ['0000FEED', { id: '0000FEED', parent: '10000000', author: { name: 'Fay' }, time: '2026-11-07T09:00:00Z', text: 'Reply' }])
+    const again = (await partText((await engine.call('save', [])) as Blob, 'word/document.xml'))!
+    expect(again).toContain('<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve"> kept before</w:t><w:t xml:space="preserve"> kept after</w:t></w:r>')
+    expect(again.match(/kept before/g)?.length).toBe(1)
+    expect(again.match(/<w:commentReference w:id="0"\/>/g)?.length).toBe(1)
   })
 
   test('a comment without a range at the start of a paragraph takes the next character, and survives an edit of the paragraph', async () => {
@@ -202,6 +165,126 @@ describe('docx comments', () => {
     const th = threadsOf(re.list)
     expect(th.find((t) => t.root.id === '10000000')?.replies.map((r) => r.id)).toEqual(['77777777'])
     expect((await partText(out, 'word/document.xml'))!.match(/commentReference/g)?.length).toBe(5)
+  })
+})
+
+describe('docx comments: a save is the document, not the edits that made it', () => {
+  /** the thread spanning two paragraphs ("world" ending the first, "Second" starting the second) */
+  const SPAN = '1A2B3C04'
+  const without = (p: Paragraph, id: string): Paragraph => ({ ...p, runs: p.runs.filter((r) => !(r.t === 'text' && r.cm?.includes(id))), edited: true })
+  const edit = (engine: Engine, p: Paragraph, want = false) => engine.call('docx.edit', [{ anchor: p.pid, list: [paraSpec([p])], want }]) as Promise<EditResult>
+
+  test('a paragraph sent again as it was read keeps the comments on its text, and edited then, the range it is part of', async () => {
+    const { engine, blocks } = await openDocx(await wordDocx())
+    const p2 = paras(blocks)[1]
+    // (as a paragraph is sent along with an edit next to it, when its conversion is wanted)
+    const res = await edit(engine, p2, true)
+    const back = paras(res.blocks[p2.pid!])
+    expect(covered(back, SPAN)).toEqual(['Second'])
+    // the editor's model is what came back: edited, the paragraph still marks its part of the range
+    await edit(engine, { ...back[0], runs: [...back[0].runs, { t: 'text', text: '!', s: {} }], edited: true })
+    const re = await openDocx((await engine.call('save', [])) as Blob)
+    expect(covered(re.blocks, SPAN)).toEqual(['world', 'Second'])
+  })
+
+  test('a range whose text leaves the paragraph it starts in starts where its text does now; the paragraphs after it were not sent', async () => {
+    const { engine, blocks } = await openDocx(await wordDocx())
+    await edit(engine, without(paras(blocks)[0], SPAN))
+    const out = (await engine.call('save', [])) as Blob
+    const re = await openDocx(out)
+    expect(covered(re.blocks, SPAN)).toEqual(['Second'])
+    expect(re.list.find((c) => c.id === SPAN)?.text).toBe('Spans two')
+    const doc = (await partText(out, 'word/document.xml'))!
+    expect(doc.match(/commentRangeStart w:id="3"/g)?.length).toBe(1)
+    expect(doc.match(/commentRangeEnd w:id="3"/g)?.length).toBe(1)
+  })
+
+  test('a range whose text leaves the paragraph it ends in ends where its text does now', async () => {
+    const { engine, blocks } = await openDocx(await wordDocx())
+    await edit(engine, without(paras(blocks)[1], SPAN))
+    const out = (await engine.call('save', [])) as Blob
+    const re = await openDocx(out)
+    expect(covered(re.blocks, SPAN)).toEqual(['world'])
+    expect(paras(re.blocks).map(textOf).slice(0, 2)).toEqual(['Hello brave new world', ' line'])
+    const doc = (await partText(out, 'word/document.xml'))!
+    expect(doc.match(/commentRangeEnd w:id="3"/g)?.length).toBe(1)
+  })
+
+  test('a thread spanning paragraphs whose text is all deleted leaves the file, its marks in a paragraph never sent too', async () => {
+    // the range ends at the start of the third paragraph, which holds none of its text
+    const body = (ref: (id: number) => string) =>
+      `<w:p><w:r><w:t xml:space="preserve">Keep </w:t></w:r><w:commentRangeStart w:id="3"/><w:r><w:t>gone</w:t></w:r></w:p>` +
+      `<w:p><w:r><w:t>also gone</w:t></w:r></w:p>` +
+      `<w:p><w:commentRangeEnd w:id="3"/>${ref(3)}<w:r><w:t>Tail</w:t></w:r></w:p>`
+    const { engine, blocks } = await openDocx(await wordDocx({ body }))
+    const [p1, p2] = paras(blocks)
+    expect(covered(blocks, SPAN)).toEqual(['gone', 'also gone'])
+    await edit(engine, without(p1, SPAN))
+    await edit(engine, without(p2, SPAN))
+    const out = (await engine.call('save', [])) as Blob
+    const doc = (await partText(out, 'word/document.xml'))!
+    expect(doc).not.toMatch(/w:id="3"/)
+    expect(await partText(out, 'word/comments.xml')).not.toContain('Spans two')
+    expect(paras((await openDocx(out)).blocks).map(textOf)).toEqual(['Keep ', '', 'Tail'])
+  })
+
+  test('text a thread covers keeps it through a conversion, next to text written alike that it does not cover', async () => {
+    const { engine, blocks } = await openDocx(await wordDocx())
+    const p3 = paras(blocks)[2]
+    const plain = { t: 'text' as const, s: {} }
+    // the thread covers "One", not " two", and "three" again (as the editor can hold it): " two" and "three" are written alike
+    const runs: Inline[] = [
+      { ...plain, text: 'One', cm: [SPAN] },
+      { ...plain, text: ' bold', d: { b: true } },
+      { ...plain, text: ' two ' },
+      { ...plain, text: 'three', cm: [SPAN] },
+    ]
+    const res = await edit(engine, { ...p3, runs, edited: true }, true)
+    expect(covered(paras(res.blocks[p3.pid!]), SPAN)).toEqual(['Onethree'])
+  })
+
+  test('new comments are numbered by where they stand when the file is saved, not by when it was saved before', async () => {
+    const src = await wordDocx()
+    const run = async (saveBetween: boolean) => {
+      const { engine, blocks } = await openDocx(src)
+      const [p1, , p3] = paras(blocks)
+      const comment = async (p: Paragraph, id: string) => {
+        await engine.call('comments.set', [id, { id, author: { name: 'Eve' }, time: '2026-11-07T09:00:00Z', text: 'On ' + id }])
+        await edit(engine, { ...p, runs: p.runs.map((r) => (r.t === 'text' && r.text === (p === p1 ? 'Hello ' : 'Third') ? { ...r, cm: [...(r.cm ?? []), id] } : r)), edited: true })
+      }
+      // one on the last paragraph, then (a save between, or not) one on the first
+      await comment(p3, '0000BEEF')
+      if (saveBetween) await engine.call('save', [])
+      await comment(p1, '0000CAFE')
+      const out = (await engine.call('save', [])) as Blob
+      return Promise.all([partText(out, 'word/document.xml'), partText(out, 'word/comments.xml')])
+    }
+    const [direct, saved] = await Promise.all([run(false), run(true)])
+    expect(saved).toEqual(direct)
+    // the first in the document has the first new number
+    expect(direct[0]).toMatch(/<w:commentRangeStart w:id="4"\/><w:r><w:t xml:space="preserve">Hello /)
+  })
+
+  test('a paragraph whose text is deleted then put back is written the same, by an undo here or by a collaborator’s undo (an edit)', async () => {
+    const src = await wordDocx()
+    const save = async (back: (p: Paragraph) => Paragraph) => {
+      const { engine, blocks } = await openDocx(src)
+      const [p1, , p3] = paras(blocks)
+      // (another paragraph changes for good: the body is written again)
+      await edit(engine, { ...p3, runs: [{ t: 'text', text: 'Third!', s: {} }], edited: true })
+      await edit(engine, without(p1, SPAN))
+      await edit(engine, back(p1))
+      return (await engine.call('save', [])) as Blob
+    }
+    // an undo here: the paragraph as it was read; one that arrives from a collaborator: the same content, edited
+    const [here, there] = await Promise.all([save((p) => p), save((p) => ({ ...p, edited: true }))])
+    const [a, b] = await Promise.all([partText(here, 'word/document.xml'), partText(there, 'word/document.xml')])
+    expect(b).toBe(a!)
+    // the first paragraph is the file's (its runs as they were; Word's marks put back as saving writes them)
+    expect(a).toContain('<w:r><w:t xml:space="preserve">Hello </w:t></w:r>')
+    expect(a).toContain('<w:r><w:t>world</w:t></w:r>')
+    const re = await openDocx(there)
+    expect(covered(re.blocks, SPAN)).toEqual(['world', 'Second'])
   })
 })
 
@@ -246,7 +329,7 @@ describe('xlsx comments', () => {
     await engine.call('comments.set', ['{22222222-2222-4222-8222-222222222222}', { id: '{22222222-2222-4222-8222-222222222222}', parent: '{11111111-1111-4111-8111-111111111111}', author: { name: 'Bob', id: 'u2' }, time: '2026-11-07T09:05:00Z', text: 'Ordered more' }])
     const out = (await engine.call('save', [])) as Blob
     const sheetXml = (await partText(out, 'xl/worksheets/sheet1.xml'))!
-    expect(sheetXml).toMatch(/<legacyDrawing r:id="rId\d+"\/><\/worksheet>/)
+    expect(sheetXml).toMatch(/<legacyDrawing r:id="R[0-9a-f]{16}"\/><\/worksheet>/)
     expect(await partText(out, 'xl/comments1.xml')).toContain('[Threaded comment]')
     expect(await partText(out, 'xl/drawings/vmlDrawing1.vml')).toContain('<x:Row>1</x:Row><x:Column>1</x:Column>')
     const re = await openXlsx(out)
@@ -258,7 +341,7 @@ describe('xlsx comments', () => {
     await re.engine.call('comments.set', [th[0].root.id, { ...th[0].root, done: true }])
     await re.engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: 'Item' }]])
     const again = (await re.engine.call('save', [])) as Blob
-    expect(await partText(again, 'xl/worksheets/sheet1.xml')).toMatch(/<legacyDrawing r:id="rId\d+"\/>/)
+    expect(await partText(again, 'xl/worksheets/sheet1.xml')).toMatch(/<legacyDrawing r:id="R[0-9a-f]{16}"\/>/)
     expect((await openXlsx(again)).list.find((c) => !c.parent)?.done).toBe(true)
   })
 
@@ -333,7 +416,7 @@ describe('pptx comments', () => {
     const out = (await engine.call('save', [])) as Blob
     const slideXml = (await partText(out, slide))!
     expect(slideXml).toContain('uri="{6950BFC3-D8DA-4A85-94F7-54DA5524770B}"')
-    expect(slideXml).toMatch(/<p188:commentRel xmlns:p188="[^"]+" r:id="rId\d+"\/>/)
+    expect(slideXml).toMatch(/<p188:commentRel xmlns:p188="[^"]+" r:id="R[0-9a-f]{16}"\/>/)
     const re = await openPptx(out)
     expect(re.info.pptx.slides.length).toBe(2)
     const th = threadsOf(re.list)
@@ -414,5 +497,226 @@ describe('the comments panel controller', () => {
     ctl.dispose()
     client.notify('comment', { id: c.id, c })
     expect(ctl.list.has(c.id)).toBe(false)
+  })
+})
+
+describe('xlsx comments: a save is the document, not the saves before it', () => {
+  test('a note moved by inserted rows keeps its own shape at the second save too, and two saves write one drawing', async () => {
+    const { engine } = await openXlsx(await withNote())
+    await engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 2 }])
+    const shape = '<v:shape id="_x0000_s1025" type="#_x0000_t202"><x:ClientData ObjectType="Note"><x:Row>3</x:Row><x:Column>1</x:Column></x:ClientData></v:shape>'
+    const first = (await partText((await engine.call('save', [])) as Blob, 'xl/drawings/vmlDrawing1.vml'))!
+    expect(first).toContain(shape)
+    const second = (await partText((await engine.call('save', [])) as Blob, 'xl/drawings/vmlDrawing1.vml'))!
+    expect(second).toBe(first)
+  })
+
+  test('a new thread is drawn with the same shape at every save', async () => {
+    const { engine, info } = await openXlsx(await withNote())
+    const id = '{55555555-5555-4555-8555-555555555555}'
+    await engine.call('comments.set', [id, { id, author: { name: 'Ann' }, time: '2026-11-07T09:00:00Z', text: 'New', at: { sheet: info.xlsx.sheets[0].path, r: 0, c: 0 } }])
+    const first = (await partText((await engine.call('save', [])) as Blob, 'xl/drawings/vmlDrawing1.vml'))!
+    expect(first).toContain('_x0000_s1026')
+    expect((await partText((await engine.call('save', [])) as Blob, 'xl/drawings/vmlDrawing1.vml'))!).toBe(first)
+  })
+})
+
+describe('pptx comments: a save is the document, not the order of its edits nor chance', () => {
+  test('two copies that took the same comments, in another order, write the same comment parts and authors', async () => {
+    const blank = await blankPptx()
+    const [x, y] = [await openPptx(blank), await openPptx(blank)]
+    const slide = x.info.pptx.slides[0].path
+    const c = (n: number, name: string, extra: object) => ({ id: `{7777777${n}-7777-4777-8777-77777777777${n}}`, author: { name }, time: '2026-11-07T09:00:00Z', text: `note ${n}`, ...extra })
+    const root = c(1, 'Ann', { at: { slide, x: 10, y: 10 } })
+    const replies = [c(2, 'Bob', { parent: root.id }), c(3, 'Cy', { parent: root.id })]
+    for (const [e, order] of [[x.engine, [0, 1]], [y.engine, [1, 0]]] as const) {
+      await e.call('comments.set', [root.id, root])
+      for (const i of order) await e.call('comments.set', [replies[i].id, replies[i]])
+    }
+    const [ox, oy] = [(await x.engine.call('save', [])) as Blob, (await y.engine.call('save', [])) as Blob]
+    const zx = await ZipArchive.open(new BlobSource(ox))
+    const parts = zx.list().map((e) => e.name).filter((n) => n.startsWith('ppt/comments/') || n === 'ppt/authors.xml')
+    expect(parts.length).toBe(2)
+    for (const p of parts) expect(await partText(oy, p)).toBe(await partText(ox, p))
+    // and the next save of one of them writes them again as they were
+    const again = (await x.engine.call('save', [])) as Blob
+    for (const p of parts) expect(await partText(again, p)).toBe(await partText(ox, p))
+  })
+})
+
+describe('comments are kept as the file gives them back (a copy that opens the saved file holds what the others hold)', () => {
+  const SAMPLE_PPTX = `${import.meta.dir}/../playground/public/samples/sample.pptx`
+
+  test('xlsx: an id that is no GUID, a time with milliseconds, an id that is the name, initials', async () => {
+    const { engine, info } = await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock'))
+    const sheet = info.xlsx.sheets[0].path
+    // (with a character XML has no place for, as text pasted from elsewhere may hold one)
+    await engine.call('comments.set', ['c-1', { id: 'c-1', author: { name: 'Ann', id: 'Ann', initials: 'A' }, time: '2026-11-07T09:00:07.123Z', text: 'Too few\u0001 @Bob', mentions: [{ name: 'Bob', id: 'u2' }, { name: 'Cy' }], done: true, at: { sheet, r: 1, c: 1 } }])
+    await engine.call('comments.set', ['c-2', { id: 'c-2', parent: 'c-1', author: { name: 'Bob', id: 'u2' }, time: '2026-11-07T09:05:00Z', text: 'Ordered', done: true }])
+    const list = (await engine.call('comments.list', [])) as DocComment[]
+    const [root, reply] = [list.find((c) => !c.parent)!, list.find((c) => c.parent)!]
+    expect(root.id).toMatch(/^\{[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$/)
+    expect(root).toEqual({ id: root.id, author: { name: 'Ann' }, time: '2026-11-07T09:00:07Z', text: 'Too few @Bob', mentions: [{ name: 'Bob', id: 'u2' }], done: true, at: { sheet, r: 1, c: 1 } })
+    expect(reply).toEqual({ id: reply.id, parent: root.id, author: { name: 'Bob', id: 'u2' }, time: '2026-11-07T09:05:00Z', text: 'Ordered' })
+    // the file gives back what the store holds
+    const re = await openXlsx((await engine.call('save', [])) as Blob)
+    const byId = (l: DocComment[]) => [...l].sort((a, b) => (a.id < b.id ? -1 : 1))
+    expect(byId(re.list)).toEqual(byId(list))
+    // and the comment answers to the id it was given
+    await engine.call('comments.set', ['c-2', null])
+    expect(((await engine.call('comments.list', [])) as DocComment[]).map((c) => c.id)).toEqual([root.id])
+  })
+
+  test('xlsx: a thread set on a cell that has one answers it', async () => {
+    const { engine, info } = await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock'))
+    const at = { sheet: info.xlsx.sheets[0].path, r: 1, c: 1 }
+    const id = (n: number) => `{9999999${n}-9999-4999-8999-99999999999${n}}`
+    const c = (n: number, extra: object) => ({ id: id(n), author: { name: 'Ann' }, time: `2026-11-07T09:0${n}:00Z`, text: `note ${n}`, ...extra })
+    await engine.call('comments.set', [id(1), c(1, { at })])
+    await engine.call('comments.set', [id(2), c(2, { at, done: true })])
+    const list = (await engine.call('comments.list', [])) as DocComment[]
+    expect(list.find((x) => x.id === id(2))).toEqual({ id: id(2), parent: id(1), author: { name: 'Ann' }, time: '2026-11-07T09:02:00Z', text: 'note 2' })
+    const re = await openXlsx((await engine.call('save', [])) as Blob)
+    const byId = (l: DocComment[]) => [...l].sort((a, b) => (a.id < b.id ? -1 : 1))
+    expect(byId(re.list)).toEqual(byId(list))
+    // a thread that has replies is not moved onto another: it stays where it is
+    await engine.call('comments.set', [id(3), c(3, { at: { ...at, r: 0 } })])
+    await engine.call('comments.set', [id(4), c(4, { parent: id(3) })])
+    await engine.call('comments.set', [id(3), c(3, { at })])
+    expect(((await engine.call('comments.list', [])) as DocComment[]).find((x) => x.id === id(3))?.at).toEqual({ ...at, r: 0 })
+  })
+
+  test('xlsx: a note that rows moved keeps its id when the file is read again, and stays a note', async () => {
+    const { engine, list } = await openXlsx(await withNote())
+    await engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 2 }])
+    const out = (await engine.call('save', [])) as Blob
+    expect(await partText(out, 'xl/comments1.xml')).toContain(`<comment ref="B4" guid="${list[0].id}" authorId="0" shapeId="0">`)
+    expect(await partText(out, 'xl/threadedComments/threadedComment1.xml')).toBeUndefined()
+    const re = await openXlsx(out)
+    expect(re.list).toEqual((await engine.call('comments.list', [])) as DocComment[])
+    expect(re.list[0]).toMatchObject({ id: list[0].id, text: 'Check me', at: { r: 3, c: 1 } })
+    // back where it was read first, it says no id again: it is the note of that cell
+    await re.engine.call('xlsx.sheetOp', [0, { op: 'deleteRows', at: 0, n: 2 }])
+    expect(await partText((await re.engine.call('save', [])) as Blob, 'xl/comments1.xml')).toContain('<comment ref="B2" authorId="0" shapeId="0">')
+  })
+
+  test('xlsx: the persons of a file are those of its comments, in one order', async () => {
+    const src = await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock')
+    const id = (n: number) => `{8888888${n}-8888-4888-8888-88888888888${n}}`
+    const c = (n: number, name: string, r: number, sheet: string) => ({ id: id(n), author: { name }, time: '2026-11-07T09:00:00Z', text: `note ${n}`, at: { sheet, r, c: 0 } })
+    // one copy holds both comments from the start; the other opens a file saved with the first, and takes the second
+    const a = await openXlsx(src)
+    const sheet = a.info.xlsx.sheets[0].path
+    await a.engine.call('comments.set', [id(1), c(1, 'Zed', 1, sheet)])
+    const b = await openXlsx((await a.engine.call('save', [])) as Blob)
+    for (const e of [a.engine, b.engine]) await e.call('comments.set', [id(2), c(2, 'Ann', 0, sheet)])
+    const [oa, ob] = [(await a.engine.call('save', [])) as Blob, (await b.engine.call('save', [])) as Blob]
+    for (const p of ['xl/persons/person.xml', 'xl/comments1.xml', 'xl/threadedComments/threadedComment1.xml', 'xl/drawings/vmlDrawing1.vml', '[Content_Types].xml', 'xl/worksheets/_rels/sheet1.xml.rels', 'xl/_rels/workbook.xml.rels']) {
+      expect(await partText(ob, p)).toBe((await partText(oa, p))!)
+    }
+    // the last comment gone, nothing of them is left: as in a file that never had one
+    for (const e of [a.engine, b.engine]) for (const n of [1, 2]) await e.call('comments.set', [id(n), null])
+    const [za, zb] = [(await a.engine.call('save', [])) as Blob, (await b.engine.call('save', [])) as Blob]
+    for (const p of ['xl/persons/person.xml', 'xl/comments1.xml', 'xl/drawings/vmlDrawing1.vml', 'xl/worksheets/_rels/sheet1.xml.rels']) expect(await partText(zb, p)).toBeUndefined()
+    for (const p of ['[Content_Types].xml', 'xl/_rels/workbook.xml.rels']) expect(await partText(zb, p)).toBe((await partText(za, p))!)
+  })
+
+  test('xlsx: a comment made, saved, then deleted is not in the next file', async () => {
+    const { engine, info } = await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock'))
+    const id = '{88888881-8888-4888-8888-888888888881}'
+    await engine.call('comments.set', [id, { id, author: { name: 'Zed' }, time: '2026-11-07T09:00:00Z', text: 'note', at: { sheet: info.xlsx.sheets[0].path, r: 1, c: 0 } }])
+    expect((await openXlsx((await engine.call('save', [])) as Blob)).list.length).toBe(1)
+    await engine.call('comments.set', [id, null])
+    const out = (await engine.call('save', [])) as Blob
+    expect((await openXlsx(out)).list).toEqual([])
+    expect(await partText(out, 'xl/comments1.xml')).toBeUndefined()
+    expect(await partText(out, 'xl/worksheets/sheet1.xml')).not.toContain('legacyDrawing')
+  })
+
+  test('xlsx: the comments of a file gone, no later save points the sheet at their drawing again', async () => {
+    const a = await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock'))
+    const id = '{88888881-8888-4888-8888-888888888882}'
+    await a.engine.call('comments.set', [id, { id, author: { name: 'Zed' }, time: '2026-11-07T09:00:00Z', text: 'note', at: { sheet: a.info.xlsx.sheets[0].path, r: 1, c: 0 } }])
+    // a file that has the comment, and the link to its drawing in the sheet
+    const { engine } = await openXlsx((await a.engine.call('save', [])) as Blob)
+    await engine.call('comments.set', [id, null])
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: 'Item' }]])
+    for (let n = 0; n < 3; n++) {
+      const out = (await engine.call('save', [])) as Blob
+      expect(await partText(out, 'xl/worksheets/sheet1.xml')).not.toContain('legacyDrawing')
+      expect(await partText(out, 'xl/drawings/vmlDrawing1.vml')).toBeUndefined()
+    }
+  })
+
+  test('pptx: a place between two EMU, a time with milliseconds, an id that is the name', async () => {
+    const { engine, info } = await openPptx(await blankPptx())
+    const slide = info.pptx.slides[0].path
+    const id = '{66666666-6666-4666-8666-666666666666}'
+    await engine.call('comments.set', [id, { id, author: { name: 'Ann', id: 'Ann', initials: 'A' }, time: '2026-11-07T09:00:07.123Z', text: 'He\u0001re', at: { slide, x: 100.5, y: 50.25 } }])
+    const list = (await engine.call('comments.list', [])) as DocComment[]
+    expect(list).toEqual([{ id, author: { name: 'Ann', initials: 'A' }, time: '2026-11-07T09:00:07Z', text: 'Here', at: { slide, x: 957263 / 9525, y: 478631 / 9525 } }])
+    expect((await openPptx((await engine.call('save', [])) as Blob)).list).toEqual(list)
+  })
+
+  test('pptx: the people a comment mentions are listed the same by a copy that was given them and one that read them', async () => {
+    const first = await openPptx(await blankPptx())
+    const slide = first.info.pptx.slides[0].path
+    const id = (n: number) => `{6767676${n}-6767-4767-8767-67676767676${n}}`
+    await first.engine.call('comments.set', [id(1), { id: id(1), author: { name: 'Zed', id: 'zed@x', initials: 'Z' }, time: '2026-11-07T09:00:00Z', text: 'ask @Ann and @Anna, not @Zed', mentions: [{ name: 'Ann', initials: 'AL' }, { name: 'Anna', id: 'anna@x' }, { name: 'Cy' }], at: { slide, x: 10, y: 10 } }])
+    // (the longest name first, a name and an id: what reading the file finds in the text)
+    expect(((await first.engine.call('comments.list', [])) as DocComment[])[0].mentions).toEqual([{ name: 'Anna', id: 'anna@x' }, { name: 'Ann' }])
+    const second = await openPptx((await first.engine.call('save', [])) as Blob)
+    for (const e of [first.engine, second.engine]) await e.call('comments.set', [id(2), { id: id(2), author: { name: 'Bo' }, time: '2026-11-07T09:01:00Z', text: 'and @Zed', mentions: [{ name: 'Zed' }], at: { slide, x: 40, y: 10 } }])
+    const [x, y] = [(await first.engine.call('save', [])) as Blob, (await second.engine.call('save', [])) as Blob]
+    const authors = (await partText(x, 'ppt/authors.xml'))!
+    expect(await partText(y, 'ppt/authors.xml')).toBe(authors)
+    // Zed wrote a comment: the mention of that name adds nobody
+    expect(authors.match(/name="Zed"/g)?.length).toBe(1)
+    expect(authors.match(/<p188:author /g)?.length).toBe(4)
+  })
+
+  test('pptx: the author list goes with the last comment', async () => {
+    const { engine, info } = await openPptx(await blankPptx())
+    const id = '{66666666-6666-4666-8666-666666666667}'
+    await engine.call('comments.set', [id, { id, author: { name: 'Ann' }, time: '2026-11-07T09:00:00Z', text: 'Here', at: { slide: info.pptx.slides[0].path, x: 10, y: 10 } }])
+    const re = await openPptx((await engine.call('save', [])) as Blob)
+    await re.engine.call('comments.set', [id, null])
+    const out = (await re.engine.call('save', [])) as Blob
+    expect(await partText(out, 'ppt/authors.xml')).toBeUndefined()
+    expect(await partText(out, '[Content_Types].xml')).not.toContain('authors')
+    expect(await partText(out, 'ppt/_rels/presentation.xml.rels')).not.toContain('authors')
+  })
+
+  test('pptx: a thread anchored to a shape stays where the document has it when the shape moves', async () => {
+    const mem = new Blob([await Bun.file(SAMPLE_PPTX).arrayBuffer()])
+    const first = await openPptx(mem)
+    // (a shape that says where it is: a placeholder takes its place from the layout)
+    const slide = first.info.pptx.slides[2].path
+    const model: any = await first.engine.call('pptx.slide', [2])
+    const shape = model.els.find((e: any) => e.text?.paras[0].runs[0]?.text === 'Rounded')
+    const id = '{66666666-6666-4666-8666-666666666668}'
+    await first.engine.call('comments.set', [id, { id, author: { name: 'Ann' }, time: '2026-11-07T09:00:00Z', text: 'On the title', at: { slide, x: shape.box.x + 10, y: shape.box.y + 20 } }])
+    // the same thread as PowerPoint anchors one to a shape: by the shape's id, at a place counted from its corner
+    const saved = (await first.engine.call('save', [])) as Blob
+    const zip = await ZipArchive.open(new BlobSource(saved))
+    const part = zip.list().map((e) => e.name).find((n) => n.startsWith('ppt/comments/'))!
+    const anchoredXml = (await zip.text(part)).replace(
+      /<pc:sldMkLst[\s\S]*?<\/pc:sldMkLst><p188:pos [^>]*\/>/,
+      `<ac:deMkLst xmlns:ac="http://schemas.microsoft.com/office/drawing/2013/main/command"><pc:docMk xmlns:pc="http://schemas.microsoft.com/office/powerpoint/2013/main/command"/><ac:spMk id="${shape.sid}" creationId="{00000000-0000-0000-0000-000000000000}"/></ac:deMkLst><p188:pos x="${10 * 9525}" y="${20 * 9525}"/>`,
+    )
+    expect(anchoredXml).toContain('ac:spMk')
+    const src = await rebuildZip(zip, new Map([[part, anchoredXml]]), 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    const { engine, list } = await openPptx(src)
+    expect(list[0].at).toEqual({ slide, x: shape.box.x + 10, y: shape.box.y + 20 })
+    // nothing is said of the comments: the shape moves, the thread does not
+    await engine.call('pptx.shapes', [2, [{ op: 'xfrm', top: shape.top, box: { ...shape.box, x: shape.box.x + 100, y: shape.box.y + 60 } }]])
+    const now = (await engine.call('comments.list', [])) as DocComment[]
+    expect(now).toEqual(list)
+    const re = await openPptx((await engine.call('save', [])) as Blob)
+    expect(re.list).toEqual(now)
+    // while the shape is where it was, the anchor is written back as it was read
+    const still = await openPptx(src)
+    await still.engine.call('comments.set', [id, { ...list[0], text: 'On the title!' }])
+    expect(await partText((await still.engine.call('save', [])) as Blob, part)).toContain('ac:spMk')
   })
 })

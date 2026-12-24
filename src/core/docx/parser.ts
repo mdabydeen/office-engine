@@ -14,10 +14,12 @@ import {
   border, borderCss, merge, mergePs, readMargins, readPPr, readRPr, readTableBorders, shading, StyleSheet, tabLeader, type NumPr,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, Table, TrackMark, TableCell, TableRow, WordArt,
+  Block, CellBorders, DocxMeta, Float, ShapeGeo, HeaderFooters, HFKind, Inline, ListMarker, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TrackMark, TableCell, TableRow, WordArt,
 } from './types'
 import { DEFAULT_PAGE, RUN_OBJECTS, RUN_TEXT } from './types'
-import { PAGE_FIELD } from './spec'
+import { PAGE_FIELD, TRACK_SLOT } from './spec'
+import { sameRecord } from '../same'
+import { hash128, hexOf } from '../hash'
 
 interface FieldState {
   instr: string
@@ -68,6 +70,8 @@ export interface ParaRecord {
   sid: string
   lst?: 'bullet' | 'number'
   marker?: ListMarker
+  /** the look of the paragraph mark, which its list marker takes (see `markerOf`) */
+  markRs?: RunStyle
 }
 
 /** run ordinal → original source (reconversion of generated XML) */
@@ -81,11 +85,28 @@ export interface GenRun {
 export interface ConvHooks {
   /** registers an editable paragraph; returns its id */
   para?(el: XEl, rec: ParaRecord): number | undefined
-  forced?: { pid: number; root: XEl; map: GenRun[]; layer?: Layer; marker?: ListMarker; rec?: ParaRecord }
+  forced?: {
+    pid: number
+    root: XEl
+    map: GenRun[]
+    layer?: Layer
+    marker?: ListMarker
+    rec?: ParaRecord
+    /**
+     * The XML is the file's own paragraph: its comment marks are read, as when the file was opened, from the threads
+     * open where it stands in the file (`open`) and those whose range began before it (`before`). Generated XML instead
+     * has them in `map`.
+     */
+    asRead?: { open: readonly string[]; before: (id: string) => boolean }
+  }
   /** body item currently being converted (tables remember it) */
   item?: () => number
   /** comment ranges in the body: the thread root of a w:id (undefined: not a known comment) */
   comment?(num: string | undefined): string | undefined
+  /** a thread's range or reference is met in the body for the first time */
+  seen?(id: string): void
+  /** the comment threads of a paragraph of the body, read (see `ParaCm`) */
+  paraCm?(pid: number, cm: ParaCm): void
   /** the number a footnote / endnote reference shows (its place among the document's notes) */
   note?(kind: 'foot' | 'end', id: string | undefined): string | undefined
   /** the chart read from the chart part at `target`, where it could be */
@@ -100,6 +121,17 @@ export interface ConvHooks {
    * for a sound file, where a field may well end in a later paragraph (an IF over several, a table of contents).
    */
   fieldsCut?: boolean
+}
+
+/**
+ * The comment threads a paragraph of the file has to do with, as read: those whose range is open at its start, those
+ * covering text of it, those whose range starts or ends in it. (Empty ones are left out.)
+ */
+export interface ParaCm {
+  open?: string[]
+  text?: string[]
+  start?: string[]
+  end?: string[]
 }
 
 const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((x, i) => b![i] === x))
@@ -144,15 +176,6 @@ function vmlColor(v: string | undefined): string | undefined {
   if (/^#[0-9a-f]{6}$/.test(c)) return c
   if (/^#[0-9a-f]{3}$/.test(c)) return '#' + [...c.slice(1)].map((x) => x + x).join('')
   return VML_COLORS[c]
-}
-
-function sameRecord(a: object | undefined, b: object | undefined): boolean {
-  if (a === b) return true
-  if (!a || !b) return !a && !b
-  const ka = Object.keys(a)
-  if (ka.length !== Object.keys(b).length) return false
-  for (const k of ka) if ((a as Record<string, unknown>)[k] !== (b as Record<string, unknown>)[k]) return false
-  return true
 }
 
 function cssLen(style: string | undefined, prop: string): number | undefined {
@@ -372,13 +395,16 @@ function pageFieldRuns(runs: Iterable<XEl>, cut = false): { runs: Set<XEl>; clos
   return { runs: out, closed, paged }
 }
 
-const RPR_READ = new Set(['b', 'bCs', 'i', 'iCs', 'strike', 'dstrike', 'caps', 'smallCaps', 'vanish', 'u', 'color', 'sz', 'szCs', 'rFonts', 'highlight', 'shd', 'vertAlign', 'spacing'])
-
-/** a signature of the run properties the converter does not read into a style (language, character style, direction…) */
-function rprExtra(rPr: XEl | undefined): string | undefined {
+/**
+ * The source run's own properties, all of them, as a signature: runs read from source runs that hold different ones are
+ * not joined. Two runs can look alike and write differently: bold of the run's own under a bold style looks as the
+ * style's bold does, and joined, the run took its neighbour's source and lost its own bold (seen when the style went).
+ * A hash: only compared, it carries none of the file's values to the views.
+ */
+function rprSig(rPr: XEl | undefined): string | undefined {
   let sig: string | undefined
-  for (const c of rPr?.c ?? []) if (!RPR_READ.has(c.n)) (sig ??= ''), (sig += c.n + JSON.stringify(c.a) + ';')
-  return sig
+  for (const c of rPr?.c ?? []) (sig ??= ''), (sig += c.n + JSON.stringify(c.a) + ';')
+  return sig === undefined ? undefined : hexOf(hash128(sig), 16)
 }
 
 const pick = (o: { src?: SrcRef }, _k: 'src'): { src?: SrcRef } => (o.src ? { src: o.src } : {})
@@ -387,8 +413,10 @@ const pick = (o: { src?: SrcRef }, _k: 'src'): { src?: SrcRef } => (o.src ? { sr
 const RUN_KNOWN = new Set([
   'rPr', 'fldChar', 'instrText', 't', 'delText', 'tab', 'ptab', 'br', 'cr', 'noBreakHyphen', 'softHyphen', 'sym', 'drawing', 'commentReference',
   'pict', 'object', 'footnoteReference', 'endnoteReference', 'lastRenderedPageBreak', 'annotationRef', 'footnoteRef', 'endnoteRef', 'separator',
-  'continuationSeparator', 'pgNum', 'dayShort', 'dayLong', 'monthShort', 'monthLong', 'yearShort', 'yearLong', 'contentPart', 'ruby',
+  'continuationSeparator', 'contentPart', 'ruby',
 ])
+// (not w:pgNum, w:dayShort, w:monthLong…: the current page number and date of the legacy header fields are shown by Word and
+// carry no text here, so a run of one is kept as it is, or an edit of the paragraph would drop it)
 
 /** Paragraphs of a body item (root included) in preorder. */
 export function collectParas(roots: XEl[], into = new Map<XEl, number>()): Map<XEl, number> {
@@ -400,14 +428,19 @@ export function collectParas(roots: XEl[], into = new Map<XEl, number>()): Map<X
   return into
 }
 
+/** the look of a list marker: the paragraph mark's (`markRs`) with its level's, never underlined or highlighted */
+export function markerLook(markRs: RunStyle, levelRs: RunStyle | undefined): RunStyle {
+  const ms = merge<RunStyle>(markRs, levelRs)
+  delete ms.u
+  delete ms.hl
+  return ms
+}
+
 export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { marker: ListMarker; lst: 'bullet' | 'number' } | undefined {
   const listed = numbering.next(num.numId, num.ilvl)
   if (!listed) return undefined
-  const ms = merge<RunStyle>(markRs, listed.level.rs)
-  delete ms.u
-  delete ms.hl
   return {
-    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: ms, tab: listed.level.suff === 'tab' },
+    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab' },
     lst: listed.level.fmt === 'bullet' ? 'bullet' : 'number',
   }
 }
@@ -429,6 +462,8 @@ export class Converter {
   /** the wrapper elements (content control, smart tag…) the runs being read lie in, by number */
   private wraps: number[] = []
   private wrapSeq = 0
+  /** points (bookmarks, ranges…) met so far: the text either side of one is not one run (see `rp`) */
+  private pointSeq = 0
   private tableDepth = 0
   private cur?: { pid?: number; runs: Map<XEl, number>; forced?: ConvHooks['forced'] }
   /** inlines made so far (a run that makes none is kept as an opaque one) */
@@ -441,6 +476,8 @@ export class Converter {
   private open: string[] = []
   /** threads whose range was seen */
   readonly seen = new Set<string>()
+  /** the comment marks met in the paragraph of the body being read, whose own they are (a text box's are its paragraph's) */
+  private paraMarks?: { start: Set<string>; end: Set<string> }
 
   constructor(
     private styles: StyleSheet,
@@ -448,7 +485,22 @@ export class Converter {
     private theme: Theme,
     private rels: Rels,
     private hooks: ConvHooks = {},
-  ) {}
+  ) {
+    if (hooks.forced?.asRead) this.open = [...hooks.forced.asRead.open]
+  }
+
+  /** comment marks are read from the XML: the body's, and a paragraph of the file converted again as read */
+  private get readsMarks(): boolean {
+    return !!this.hooks.comment && (!this.hooks.forced || !!this.hooks.forced.asRead)
+  }
+
+  /** a thread's range or reference was met: whether it was the first time */
+  private see(id: string): boolean {
+    if (this.seen.has(id) || this.hooks.forced?.asRead?.before(id)) return false
+    this.seen.add(id)
+    this.hooks.seen?.(id)
+    return true
+  }
 
   blocks(el: XEl, out: Block[]): void {
     switch (el.n) {
@@ -483,13 +535,17 @@ export class Converter {
 
   /** a comment range opens or closes (generated paragraphs carry their marks in `forced.map` instead) */
   private rangeMark(el: XEl) {
-    if (this.hooks.forced || !this.hooks.comment) return
-    const id = this.hooks.comment(el.a.id)
+    if (!this.readsMarks) return
+    const id = this.hooks.comment!(el.a.id)
     if (!id) return
     if (el.n === 'commentRangeStart') {
       if (!this.open.includes(id)) this.open.push(id)
-      this.seen.add(id)
-    } else this.open = this.open.filter((x) => x !== id)
+      this.see(id)
+      this.paraMarks?.start.add(id)
+    } else {
+      this.open = this.open.filter((x) => x !== id)
+      this.paraMarks?.end.add(id)
+    }
   }
 
   /** comment threads covering what is converted now */
@@ -528,7 +584,7 @@ export class Converter {
       if (forced) {
         lst = level.fmt === 'bullet' ? 'bullet' : 'number'
         if (forced.marker) cur.marker = forced.marker
-        else cur.marker = { text: level.fmt === 'bullet' ? '•' : '', s: merge<RunStyle>(markRs, level.rs), tab: level.suff === 'tab' }
+        else cur.marker = { text: level.fmt === 'bullet' ? '•' : '', s: markerLook(markRs, level.rs), tab: level.suff === 'tab' }
       } else {
         const m = markerOf(this.numbering, numPr, markRs)
         if (m) {
@@ -548,10 +604,14 @@ export class Converter {
       sid,
       lst,
       marker: cur.marker,
+      markRs,
     }
     if (forced) forced.rec = rec
     const pid = forced ? forced.pid : this.hooks.para?.(el, rec)
     if (pid !== undefined) cur.pid = pid
+    // a paragraph of the body, read: the threads it has to do with (see `ParaCm`)
+    const cmOf = !forced && pid !== undefined && this.hooks.paraCm ? { open: this.open.length ? [...this.open] : undefined, outer: this.paraMarks } : undefined
+    if (cmOf) this.paraMarks = { start: new Set(), end: new Set() }
     const saved = this.cur
     this.cur = { pid, runs: collectRuns(el), forced }
     const savedField = this.inField
@@ -611,6 +671,14 @@ export class Converter {
     this.inField = savedField
     this.fieldMarks = savedMarks
     if (this.fields.length > 0) rec.ro = true
+    if (cmOf) {
+      const text = new Set<string>()
+      for (const p of parts) for (const r of p.runs) if (r.t === 'text' || r.t === 'img') for (const id of r.cm ?? []) text.add(id)
+      const list = (s: Set<string>) => (s.size ? [...s] : undefined)
+      const cm: ParaCm = { open: cmOf.open, text: list(text), start: list(this.paraMarks!.start), end: list(this.paraMarks!.end) }
+      this.paraMarks = cmOf.outer
+      if (cm.open || cm.text || cm.start || cm.end) this.hooks.paraCm!(pid!, cm)
+    }
     for (const p of parts) {
       if (rec.ro) p.ro = true
       out.push(p)
@@ -628,6 +696,8 @@ export class Converter {
     const k = cur.runs.get(r)
     if (cur.forced) {
       const g = k === undefined ? undefined : cur.forced.map[k]
+      // (the file's own paragraph: its marks are read, as from the file)
+      if (cur.forced.asRead) return g ? { src: g.src, d: g.d, cm: this.marks() } : { cm: this.marks() }
       return g ? { src: g.src, d: g.d, cm: g.cm } : {}
     }
     if (k === undefined) return { cm: this.marks() }
@@ -644,7 +714,10 @@ export class Converter {
           const id = c.a['r:id']
           const target = id ? this.rels.get(id)?.target : c.a.anchor ? '#' + c.a.anchor : undefined
           const link = id ? 'r:' + id : c.a.anchor ? 'a:' + c.a.anchor : undefined
+          // (each w:hyperlink is its own: two of one target can differ in tooltip, frame…, and the writer carries those along)
+          this.wraps.push(++this.wrapSeq)
           this.inlines(c.c, base, target ?? href, link ?? lk, sink)
+          this.wraps.pop()
           break
         }
         case 'fldSimple': {
@@ -666,7 +739,9 @@ export class Converter {
         case 'del':
         case 'moveFrom': {
           const prev = this.tc
-          this.tc = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id: c.a.id, author: c.a.author, date: c.a.date, ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
+          // (a change the editor made has no id of the file: the one it is written with until the save numbers it is not its own)
+          const id = c.a.id?.startsWith(TRACK_SLOT) ? undefined : c.a.id
+          this.tc = { k: c.n === 'ins' || c.n === 'moveTo' ? 'ins' : 'del', id, author: c.a.author, date: c.a.date, ...(c.n === 'moveTo' || c.n === 'moveFrom' ? { mv: true } : {}) }
           // a deletion inside an insertion: both stay (rejecting everything must take the text out)
           if (this.tc.k === 'del' && prev?.k === 'ins') this.tc.ins = prev
           this.inlines(c.c, base, href, lk, sink)
@@ -686,6 +761,19 @@ export class Converter {
         case 'commentRangeStart':
         case 'commentRangeEnd':
           this.rangeMark(c)
+          break
+        // a bookmark, a permission range, a move range: a point between two runs. The text on its two sides must not join
+        // into one run (see `rp`), or the point would have no place left: the writer puts it back between the source runs
+        // it stood between ("Pre <bookmarkStart/>marked<bookmarkEnd/> post" is not "Pre marked post")
+        case 'bookmarkStart':
+        case 'bookmarkEnd':
+        case 'permStart':
+        case 'permEnd':
+        case 'moveFromRangeStart':
+        case 'moveFromRangeEnd':
+        case 'moveToRangeStart':
+        case 'moveToRangeEnd':
+          this.pointSeq++
           break
         case 'oMath':
         case 'oMathPara': {
@@ -732,7 +820,7 @@ export class Converter {
       sink.push({ t: 'ref', text: textOfRuns(r), s, src, ...(tc ? { tc } : {}), ...(ptab ? { ptab } : {}) })
       return
     }
-    const rp = (rprExtra(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') || undefined
+    const rp = (rprSig(rPr) ?? '') + (this.wraps.length ? '|w' + this.wraps.join('.') : '') + (this.pointSeq ? '|m' + this.pointSeq : '') || undefined
     const text = (t: string, style = s, link = href, fld?: string, fn?: number) =>
       sink.push({ t: 'text', text: t, s: style, href: link, lk: link === href ? lk : undefined, src, d, cm, ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}) })
     for (const c of r.c) {
@@ -797,8 +885,15 @@ export class Converter {
           text('\u00AD')
           break
         case 'sym': {
+          // a symbol is an object of its own: shown as its glyph in its font, but kept as the code and font the file has
+          // (as text it was written back as the letter the code reads as in a normal font: Wingdings F0E0, an arrow, became "à")
+          if (hidden) break
           const code = parseInt(c.a.char ?? '', 16)
-          if (code) text(String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code), { ...s, font: c.a.font ? `"${c.a.font}", ${s.font ?? 'serif'}` : s.font })
+          if (!code) break
+          const font = c.a.font
+          const sy: SymChar = { ...(font ? { font } : {}), char: c.a.char!.toUpperCase() }
+          const style = { ...s, font: font ? `"${font}", ${s.font ?? 'serif'}` : s.font }
+          sink.push({ t: 'ref', text: String.fromCharCode(code >= 0xf000 ? code - 0xf000 : code), s: style, sym: sy, ...pick({ src: objSrc(c) }, 'src'), ...(tc ? { tc } : {}) })
           break
         }
         case 'drawing':
@@ -806,11 +901,8 @@ export class Converter {
           break
         case 'commentReference': {
           // a comment without a range: it covers the character before it
-          const id = !this.hooks.forced && this.hooks.comment ? this.hooks.comment(c.a.id) : undefined
-          if (id && !this.seen.has(id)) {
-            this.seen.add(id)
-            sink.markLast(id)
-          }
+          const id = this.readsMarks ? this.hooks.comment!(c.a.id) : undefined
+          if (id && this.see(id)) sink.markLast(id)
           break
         }
         case 'pict':
@@ -1220,7 +1312,17 @@ export class DocxDocument {
   groups = new Map<string, number[]>()
   /** paragraphs removed with nothing in their place → the member of their group they followed (undefined: none), see applyEdit */
   gone = new Map<number, number | undefined>()
+  /** the XML of the paragraphs written otherwise than as read (new ones, those whose content changed), see `paraXml` */
   genXml = new Map<number, string>()
+  /** the comment threads of each paragraph of the file, as read (those that have to do with none are left out) */
+  cmFile = new Map<number, ParaCm>()
+  /** the paragraphs of the file each thread has to do with (text or marks), in the file's order */
+  cmParas = new Map<string, number[]>()
+  /**
+   * Where a thread's range (or reference) is first met in the body: the id the next paragraph of the file has (ids
+   * are given in the file's order). A paragraph converted again as read has the threads met before it.
+   */
+  cmSeen = new Map<string, number>()
   /** whole body items replaced by the editor (regenerated tables; '' = deleted) */
   itemXml = new Map<number, string>()
   /**
@@ -1478,6 +1580,17 @@ export class DocxDocument {
         return pid
       },
       comment: (num) => this.comments.rootOfNum(num),
+      seen: (id) => {
+        if (!this.cmSeen.has(id)) this.cmSeen.set(id, this.nextPid)
+      },
+      paraCm: (pid, cm) => {
+        this.cmFile.set(pid, cm)
+        for (const id of new Set([...(cm.text ?? []), ...(cm.start ?? []), ...(cm.end ?? [])])) {
+          let list = this.cmParas.get(id)
+          if (!list) this.cmParas.set(id, (list = []))
+          list.push(pid)
+        }
+      },
       note: this.noteText,
       chart: (target) => {
         const model = this.charts.get(target)
@@ -1581,11 +1694,19 @@ export class DocxDocument {
     return this.captured
   }
 
-  /** Re-converts generated paragraph XML into blocks (styles, list levels resolved by the engine). */
-  reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker): { blocks: Block[]; rec: ParaRecord } {
+  /**
+   * Re-converts generated paragraph XML into blocks (styles, list levels resolved by the engine). `asRead`: the XML is
+   * the file's own paragraph `pid`, which has the comment threads it had when the file was read.
+   */
+  reconvert(pid: number, xml: string, map: GenRun[], layer: Layer | undefined, marker?: ListMarker, asRead = false): { blocks: Block[]; rec: ParaRecord } {
     const root = parseXml(xml, undefined, DOCX_UNDERSTOOD)
     const forced: NonNullable<ConvHooks['forced']> = { pid, root, map, layer, marker }
-    const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, { forced, note: this.noteText, chart: (target) => this.charts.get(target) })
+    const hooks: ConvHooks = { forced, note: this.noteText, chart: (target) => this.charts.get(target) }
+    if (asRead) {
+      forced.asRead = { open: this.cmFile.get(pid)?.open ?? [], before: (id) => (this.cmSeen.get(id) ?? Infinity) <= pid }
+      hooks.comment = (num) => this.comments.rootOfNum(num)
+    }
+    const conv = new Converter(this.styles, this.numbering, this.theme, this.rels, hooks)
     const out: Block[] = []
     conv.paragraph(root, out)
     return { blocks: out, rec: forced.rec! }
@@ -1601,14 +1722,14 @@ export class DocxDocument {
       let next: ListMarker | undefined
       let lst: 'bullet' | 'number' | undefined
       if (inf.num) {
-        const base = inf.marker?.s ?? {}
-        const m = markerOf(this.numbering, inf.num, base)
+        // (its look from the paragraph's mark as last converted: never the one it had, which another history gave it)
+        const m = markerOf(this.numbering, inf.num, inf.markRs ?? {})
         if (m) {
-          next = { ...m.marker, s: inf.marker?.s ?? m.marker.s }
+          next = m.marker
           lst = m.lst
         }
       }
-      if ((next?.text ?? null) !== (inf.marker?.text ?? null) || lst !== inf.lst) {
+      if (JSON.stringify(next ?? null) !== JSON.stringify(inf.marker ?? null) || lst !== inf.lst) {
         inf.marker = next
         inf.lst = lst
         changed.set(pid, inf)

@@ -1,4 +1,3 @@
-import './default-worker'
 export * from './source'
 export { cssFont, type FontSource } from './fonts'
 export * from './font'

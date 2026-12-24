@@ -1,5 +1,5 @@
 import { DocxDocument } from '../docx/parser'
-import { addImage, addLink, applyEdit, applyTable, convertParas, ensureStyle, saveDocx, setHeaderFooter, setPage, setStyleLook } from '../docx/writer'
+import { addImage, addLink, applyEdit, applyTable, convertParas, docxDigest, ensureStyle, saveDocx, setHeaderFooter, setPage, setStyleLook } from '../docx/writer'
 import type { CanonStyle, EditOp, HFSet, PageSet, ParaSpec, StyleLook, TableOp } from '../docx/types'
 import { OpcPackage } from '../opc'
 import { PptxPresentation } from '../pptx/parser'
@@ -20,9 +20,10 @@ import { isIworkZip, isLegacyIwork, openIwork } from '../iwork'
 import { isVisioZip, openVisio } from '../visio'
 import { isMsg, mailTextFormat, openMail, type OpenedMail } from '../mail'
 import { convertBiff, convertCfb, convertFlatOdf, convertOdfZip, convertRtf, legacyFormatOf, type Converted } from '../legacy'
-import { XlsxCollabWorker } from '../../collab/xlsx-worker'
+import { XlsxCollabWorker, xlsxDigest } from '../../collab/xlsx-worker'
 import type { XOp } from '../../collab/xlsx-ops'
-import { PptxCollabWorker } from '../../collab/pptx-worker'
+import type { ApplyKind } from '../../collab/session'
+import { PptxCollabWorker, pptxDigest } from '../../collab/pptx-worker'
 import type { POp } from '../../collab/pptx-ops'
 import type { Events, FileKind, MeasuredText, Methods, OpenParams, OpenResult, PdfExport } from './protocol'
 import type { FontSource } from '../fonts'
@@ -44,8 +45,10 @@ const WRITES = new Set<string>([
   'comments.set',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
   'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.convert', 'save',
-  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert',
+  'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'collab.pptx.apply', 'collab.pptx.revert',
+  // (a fingerprint of the document between two writes, never half-way through one)
+  'collab.digest',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -138,6 +141,8 @@ export class Engine {
     const main = await pkg.mainPart()
     await pkg.assertXml(main.path)
     this.kind = main.kind
+    // (a workbook, a presentation: a copy that joins a room opens a snapshot of it, see `OpcPackage.ownOrder`)
+    pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
     const res: OpenResult = {
       kind: main.kind, name, size, ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
@@ -231,8 +236,9 @@ export class Engine {
       case 'comments.set': {
         const id = args[0] as string
         const c = args[1] === null ? null : checkedComment(args[1])
-        if (args[1] !== null && (!c || c.id !== id)) throw new Error('Invalid comment')
-        return this.comments().set(id, c)
+        // (the comment is the one named: by the id it is kept under, which a format may make from the one given)
+        if (args[1] !== null && (!c || this.comments().key(c.id) !== this.comments().key(id))) throw new Error('Invalid comment')
+        return this.comments().put(id, c)
       }
       case 'save':
         return this.save()
@@ -281,7 +287,9 @@ export class Engine {
       case 'xlsx.redo':
         return this.withHistory(this.xed().redo())
       case 'collab.xlsx.apply':
-        return this.xc().apply(args[0] as XOp)
+        return this.xc().apply(args[0] as XOp, args[1] as ApplyKind | undefined)
+      case 'collab.xlsx.sequenced':
+        return this.xc().sequenced(args[0] as number[])
       case 'fonts.set':
         this.fonts = new FontBook(args[0] as FontSource[], { shaper: this.shaper, ...(this.readFont ? { fetch: this.readFont } : {}), onError: (e, src) => this.emit('font:error', { family: src.family, message: e.message }) })
         return
@@ -305,6 +313,8 @@ export class Engine {
         return (this.pcollab ??= new PptxCollabWorker(this.need(this.pptx))).apply(args[0] as POp)
       case 'collab.pptx.revert':
         return (this.pcollab ??= new PptxCollabWorker(this.need(this.pptx))).revert(args[0] as number)
+      case 'collab.digest':
+        return this.xlsx ? xlsxDigest(this.xed()) : this.pptx ? pptxDigest(this.pptx) : this.docx ? docxDigest(this.docx) : null
       case 'xlsx.block':
         return this.need(this.xlsx).block(args[0] as number, args[1] as number, args[2] as number)
       case 'xlsx.cell':

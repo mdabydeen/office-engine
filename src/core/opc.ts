@@ -1,6 +1,7 @@
-import { el, getAttr, isNode, kidsOf, parseRaw, rootEl, serialize } from './raw'
+import { el, getAttr, isNode, kidsOf, local, parseRaw, rootEl, serialize, setAttr, type RChild, type RNode } from './raw'
+import { hash128, hash128Bytes, hexOf } from './hash'
 import { normalize, ZipArchive } from './zip'
-import { rebuildZip, type PartData } from './zipwrite'
+import { crc32, rebuildZip, type PartData } from './zipwrite'
 import { decodeXml, kids, parseXml, utf8Declaration, type XEl } from './xml'
 import { dict } from './dict'
 
@@ -14,6 +15,14 @@ export interface Rel {
 }
 
 export type Rels = Map<string, Rel>
+
+/** what removing parts takes with it (see `OpcPackage.planRemoval`) */
+export interface RemovalPlan {
+  /** the parts that go: the ones asked for and the ones only they held up */
+  dropped: string[]
+  /** the parts that stay and had relationships to a removed part: the ids of those relationships, now gone */
+  referrers: { part: string; ids: string[] }[]
+}
 
 const MIME: Record<string, string> = dict({
   png: 'image/png',
@@ -77,19 +86,135 @@ export function relsPathFor(part: string): string {
   return (d ? d + '/' : '') + '_rels/' + f + '.rels'
 }
 
+/** a key compared without case (part names, extensions are; relationship ids compare the same either way here) */
+const keyOf = (k: string) => k.toLowerCase()
+
+/** the id of a new relationship: made from its type, target and mode (`k`: the next one, when that one is taken) */
+function relId(type: string, target: string, external: boolean, k: number): string {
+  // 'R' and 16 hex digits, as the Open XML SDK names the relationships it adds (an xsd:ID: it starts with a letter)
+  return 'R' + hexOf(hash128(`${type}\n${target}\n${external ? 'External' : 'Internal'}${k ? `\n${k}` : ''}`), 16)
+}
+
+/** whether a relationship id is one made here (`relId`), from what the relationship is */
+const madeId = (id: string) => /^R[0-9a-f]{16}$/.test(id)
+
+const cmpKey = (a: string, b: string) => (keyOf(a) < keyOf(b) ? -1 : keyOf(a) > keyOf(b) ? 1 : a < b ? -1 : a > b ? 1 : 0)
+
+/**
+ * Puts `node` among the `tag` children of `root` where the list as it stands says: before the first of them whose key
+ * is greater, after the last when none is (`at`: where, when there is none at all). The ones there are keep their
+ * places, so taking it out again leaves the list as it was; and two that are put in stand the same whichever went
+ * first. Nothing here looks at the file that was opened (see `OpcPackage.ownOrder`).
+ */
+function placeByKey(root: RNode, tag: string, node: RNode, key: (n: RNode) => string, at: number) {
+  let last = -1
+  for (let i = 0; i < root.c.length; i++) {
+    const c = root.c[i]
+    if (!isNode(c) || local(c.q) !== tag) continue
+    if (cmpKey(key(c), key(node)) > 0) {
+      root.c.splice(i, 0, node)
+      return
+    }
+    last = i
+  }
+  root.c.splice(last < 0 ? at : last + 1, 0, node)
+}
+
+/**
+ * Puts the `tag` children of `root` in an order made of which there are, not of the order they were added in: those
+ * the file has (`orig`: their keys and places in it) where the file has them, those added after them (`before`: in
+ * front of them), by key. The other children (white space between elements) keep their places.
+ *
+ * `own` (`made`): the order says nothing of the file that was opened (see `OpcPackage.ownOrder`): the children whose
+ * key was made here (`madeId`) by key, after the others, which keep the order they stand in (nothing adds one of
+ * those to a part that is there, so it is the same wherever they were read from).
+ */
+function settleOrder(root: RNode, tag: string, key: (n: RNode) => string, orig: Map<string, number>, added: 'before' | 'after', own?: 'made') {
+  const slots: number[] = []
+  const nodes: RNode[] = []
+  root.c.forEach((c, i) => {
+    if (isNode(c) && local(c.q) === tag) {
+      slots.push(i)
+      nodes.push(c)
+    }
+  })
+  const byKey = (a: RNode, b: RNode) => cmpKey(key(a), key(b))
+  let order: RNode[]
+  if (own === 'made') order = [...nodes.filter((n) => !madeId(key(n))), ...nodes.filter((n) => madeId(key(n))).sort(byKey)]
+  else {
+    const filed = nodes.filter((n) => orig.has(keyOf(key(n)))).sort((a, b) => orig.get(keyOf(key(a)))! - orig.get(keyOf(key(b)))!)
+    const fresh = nodes.filter((n) => !orig.has(keyOf(key(n)))).sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0))
+    order = added === 'after' ? [...filed, ...fresh] : [...fresh, ...filed]
+  }
+  slots.forEach((at, i) => (root.c[at] = order[i]))
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
 export class OpcPackage {
   private relsCache = new Map<string, Promise<Rels>>()
   private xmlCache = new Map<string, Promise<XEl | undefined>>()
   private contentTypes?: Promise<Map<string, string>>
+  /** see `originalKeys` */
+  private origKeys = new Map<string, Promise<Map<string, number>>>()
   /** edited parts: normalized path → { path, data } (data null = deleted) */
   private changes = new Map<string, { path: string; data: PartData | null }>()
 
   constructor(readonly zip: ZipArchive) {}
 
+  /**
+   * The order of what is added to the package's lists (the relationships of a part, the content types) says nothing of
+   * the file that was opened: it is made of what the lists hold. Set for the documents whose copies do not all open
+   * the same file (XLSX, PPTX: a copy that joins a room opens a snapshot of it, in which what the others added since the
+   * upload is "of the file"): by the rule that keeps the file's entries first, a part they add next would stand in
+   * one place in that copy and in another in theirs. (A DOCX room keeps its upload as the file every copy opens: its
+   * packages keep that rule, and their saved bytes.)
+   */
+  ownOrder = false
+
   has(path: string) {
     const ch = this.changes.get(normalize(path))
     if (ch) return ch.data !== null
     return this.zip.has(path)
+  }
+
+  /**
+   * A copy of the package as it is now, sharing its archive: what is changed in one is not in the other. For what a
+   * save would write, worked out without writing it (a document's fingerprint).
+   */
+  fork(): OpcPackage {
+    const f = new OpcPackage(this.zip)
+    for (const [k, v] of this.changes) f.changes.set(k, v)
+    // (the keys of the parts as the file has them: the same archive)
+    f.origKeys = this.origKeys
+    f.ownOrder = this.ownOrder
+    return f
+  }
+
+  /**
+   * Every part of the package, by path, with a key of what it holds as a save writes it: CRC-32 and size (of a part
+   * as read, the archive's; nothing is read). Two packages with the same keys hold the same parts, as far as a
+   * fingerprint tells.
+   */
+  async partKeys(): Promise<Map<string, string>> {
+    const out = new Map<string, string>()
+    for (const p of this.paths()) {
+      const ch = this.changes.get(normalize(p))
+      if (!ch?.data) {
+        const e = this.zip.get(p)
+        if (e) out.set(p, `${e.crc.toString(16)}.${e.size}`)
+        continue
+      }
+      const d = ch.data
+      // (as the save writes it: text with its declaration, in UTF-8)
+      const bytes = typeof d === 'string' ? new TextEncoder().encode(utf8Declaration(d)) : d instanceof Uint8Array ? d : new Uint8Array(await new Response(d()).arrayBuffer())
+      out.set(p, `${crc32(bytes).toString(16)}.${bytes.length}`)
+    }
+    return out
   }
 
   get dirty(): boolean {
@@ -183,21 +308,85 @@ export class OpcPackage {
     return rebuildZip(this.zip, m, type)
   }
 
-  /** Adds a relationship from `part` to `target` (absolute part path); returns its id. */
+  /**
+   * The relationship from `part` to `target` (absolute part path, or a URL when `external`): the one it has (the same
+   * type, target and mode), or a new one; returns its id. A new relationship's id is made from what it is (`relId`),
+   * and the relationships of the part stand in an order that does not depend on the order they were added in (see
+   * `settleOrder`): two copies of a document that got the same relationships in another order (collaborators each
+   * adding a link, a picture) write the same part.
+   */
   async addRel(part: string, type: string, target: string, external = false): Promise<string> {
     const rp = relsPathFor(part)
     const nodes = this.has(rp)
       ? parseRaw(await this.text(rp))
       : parseRaw('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>')
     const root = rootEl(nodes)!
-    const ids = new Set(kidsOf(root, 'Relationship').map((r) => getAttr(r, 'Id')))
-    let n = ids.size + 1
-    while (ids.has(`rId${n}`)) n++
-    const id = `rId${n}`
-    root.c.push(el('Relationship', external ? { Id: id, Type: type, Target: target, TargetMode: 'External' } : { Id: id, Type: type, Target: relativeTarget(dirOf(part), target) }))
+    const to = external ? target : relativeTarget(dirOf(part), target)
+    const rels = kidsOf(root, 'Relationship')
+    const same = rels.find((r) => getAttr(r, 'Type') === type && getAttr(r, 'Target') === to && (getAttr(r, 'TargetMode') === 'External') === external)
+    if (same) return getAttr(same, 'Id')!
+    const ids = new Set(rels.map((r) => getAttr(r, 'Id')))
+    let id = relId(type, to, external, 0)
+    // (another relationship with this id: never met, 64 bits; the next id made from it)
+    for (let k = 1; ids.has(id); k++) id = relId(type, to, external, k)
+    root.c.push(el('Relationship', external ? { Id: id, Type: type, Target: to, TargetMode: 'External' } : { Id: id, Type: type, Target: to }))
     root.self = false
+    settleOrder(root, 'Relationship', (r) => getAttr(r, 'Id') ?? '', await this.originalKeys(rp, 'Relationship', 'Id'), 'after', this.ownOrder ? 'made' : undefined)
     this.setPart(rp, serialize(nodes))
     return id
+  }
+
+  /**
+   * The keys (attribute `attr` of the `tag` elements) of a part as the file has it, by their place in it: those of an
+   * XML part the editing added to stand after them (see `settleOrder`). Empty for a part the file does not have.
+   */
+  private async originalKeys(path: string, tag: string, attr: string): Promise<Map<string, number>> {
+    const key = `${normalize(path)}\n${tag}`
+    let known = this.origKeys.get(key)
+    if (!known) {
+      known = (async () => {
+        const out = new Map<string, number>()
+        if (!this.zip.has(path)) return out
+        const root = rootEl(parseRaw(await this.zip.text(path)))
+        kidsOf(root, tag).forEach((n, i) => {
+          const k = keyOf(getAttr(n, attr) ?? '')
+          if (!out.has(k)) out.set(k, i)
+        })
+        return out
+      })()
+      this.origKeys.set(key, known)
+    }
+    return known
+  }
+
+  /** removes the relationships of `part` with the ids `ids` */
+  async removeRels(part: string, ids: Iterable<string>): Promise<void> {
+    const rp = relsPathFor(part)
+    const gone = new Set(ids)
+    if (!gone.size || !this.has(rp)) return
+    const nodes = parseRaw(await this.text(rp))
+    const root = rootEl(nodes)!
+    root.c = root.c.filter((c) => !(isNode(c) && gone.has(getAttr(c, 'Id') ?? '')))
+    this.setRels(rp, nodes)
+  }
+
+  /**
+   * Writes a relationships part. With `ownOrder`, one that holds no relationship any more is no part: the package is
+   * what its parts point at, whether the file that was opened had relationships there or not.
+   */
+  private setRels(rp: string, nodes: RChild[]) {
+    this.setPart(rp, this.ownOrder && !kidsOf(rootEl(nodes), 'Relationship').length ? null : serialize(nodes))
+  }
+
+  /** whether a relationship of some part (or of the package) still leads to `part` */
+  async referenced(part: string): Promise<boolean> {
+    const key = normalize(part)
+    for (const p of this.paths()) {
+      const owner = this.ownerOf(p)
+      if (owner === undefined || (owner && !this.has(owner))) continue
+      for (const r of (await this.rels(owner)).values()) if (!r.external && normalize(r.target) === key) return true
+    }
+    return false
   }
 
   async removeRelsTo(part: string, target: string): Promise<void> {
@@ -207,7 +396,155 @@ export class OpcPackage {
     const root = rootEl(nodes)!
     const base = dirOf(part)
     root.c = root.c.filter((c) => !(isNode(c) && resolvePath(base, getAttr(c, 'Target') ?? '').toLowerCase() === target.toLowerCase()))
-    this.setPart(rp, serialize(nodes))
+    this.setRels(rp, nodes)
+  }
+
+  /** the part a relationships part belongs to (`ppt/slides/_rels/slide1.xml.rels` -> `ppt/slides/slide1.xml`; `_rels/.rels` -> '', the package itself), undefined for any other part */
+  private ownerOf(rels: string): string | undefined {
+    const m = /^(?:(.*)\/)?_rels\/(.*)\.rels$/i.exec(rels)
+    if (!m) return undefined
+    return (m[1] ? m[1] + '/' : '') + m[2]
+  }
+
+  /** the internal targets of the relationships of `part` ('' is the package itself) that are parts of the package */
+  private async linksOf(part: string): Promise<string[]> {
+    const out: string[] = []
+    for (const r of (await this.rels(part)).values()) if (!r.external && this.has(r.target)) out.push(r.target)
+    return out
+  }
+
+  /** every part reachable by relationships from `seeds`, never entering `skip` (normalized names); keyed by normalized name */
+  private async reach(seeds: string[], skip: Set<string>): Promise<Set<string>> {
+    const seen = new Set<string>()
+    const queue = [...seeds]
+    while (queue.length) {
+      const part = queue.pop()!
+      for (const t of await this.linksOf(part)) {
+        const k = normalize(t)
+        if (seen.has(k) || skip.has(k)) continue
+        seen.add(k)
+        queue.push(t)
+      }
+    }
+    return seen
+  }
+
+  /**
+   * What removing `roots` (part names) takes with it, without doing it: the parts that go (the roots, and the parts that
+   * only the roots held up: reachable from the package root before, not after), and the parts whose relationships
+   * point at a root, with the ids of those relationships (the XML that uses them has to let go of them: they
+   * would name a part that is not there).
+   *
+   * Parts that were out of reach before (a file a tool left in the package with nothing pointing at it, and what it
+   * points at) are not ours: they stay. So does a part another part still leads to: a picture two slides show.
+   */
+  async planRemoval(roots: string[]): Promise<RemovalPlan> {
+    const rootKeys = new Set(roots.map(normalize))
+    const byKey = new Map(this.paths().map((p) => [normalize(p), p]))
+    // what the package reaches now; the rest was out of reach already, and stays with what it points at
+    const before = await this.reach([''], new Set())
+    const seeds = ['']
+    for (const [k, p] of byKey) if (!before.has(k) && !rootKeys.has(k) && !/(^|\/)_rels\/.*\.rels$/i.test(k) && k !== '[content_types].xml') seeds.push(p)
+    const after = await this.reach(seeds, rootKeys)
+    for (const s of seeds) after.add(normalize(s))
+    const dropped = new Map<string, string>()
+    for (const r of roots) if (this.has(r)) dropped.set(normalize(r), byKey.get(normalize(r)) ?? r)
+    // below the roots: what they lead to, and nothing that stays leads to
+    const queue = [...dropped.values()]
+    while (queue.length) {
+      for (const t of await this.linksOf(queue.pop()!)) {
+        const k = normalize(t)
+        if (dropped.has(k) || after.has(k)) continue
+        dropped.set(k, byKey.get(k) ?? t)
+        queue.push(t)
+      }
+    }
+    const referrers: RemovalPlan['referrers'] = []
+    for (const p of byKey.values()) {
+      const owner = this.ownerOf(p)
+      if (owner === undefined || dropped.has(normalize(owner))) continue
+      const ids = [...(await this.rels(owner)).values()].filter((r) => !r.external && rootKeys.has(normalize(r.target))).map((r) => r.id)
+      if (ids.length) referrers.push({ part: owner, ids })
+    }
+    return { dropped: [...dropped.values()], referrers }
+  }
+
+  /**
+   * Removes `roots` from the package, with the parts that only they held up (their relationships parts, their
+   * content types) and every relationship that pointed at a root. The package stays closed under its relationships:
+   * a deleted slide leaves no chart or embedded workbook behind, and no relationship to nothing.
+   * Returns the plan, for the caller to take the ids out of the XML that used them (`referrers`).
+   */
+  async removeParts(roots: string[]): Promise<RemovalPlan> {
+    const plan = await this.planRemoval(roots)
+    const rootKeys = new Set(roots.map(normalize))
+    for (const { part, ids } of plan.referrers) {
+      const rp = relsPathFor(part)
+      const nodes = parseRaw(await this.text(rp))
+      const root = rootEl(nodes)!
+      const gone = new Set(ids)
+      root.c = root.c.filter((c) => !(isNode(c) && gone.has(getAttr(c, 'Id') ?? '') && rootKeys.has(normalize(resolvePath(dirOf(part), getAttr(c, 'Target') ?? '')))))
+      this.setRels(rp, nodes)
+    }
+    const goneKeys = new Set(plan.dropped.map(normalize))
+    for (const p of plan.dropped) {
+      this.setPart(p, null)
+      if (this.has(relsPathFor(p))) this.setPart(relsPathFor(p), null)
+    }
+    if (goneKeys.size && this.has('[Content_Types].xml')) {
+      const ct = '[Content_Types].xml'
+      const nodes = parseRaw(await this.text(ct))
+      const root = rootEl(nodes)!
+      root.c = root.c.filter((c) => !(isNode(c) && goneKeys.has(normalize(getAttr(c, 'PartName') ?? ''))))
+      if (this.ownOrder) {
+        // a default type no part needs any more goes with the last part of its extension (the drawing of a sheet's
+        // notes, the picture of a slide): the types are what the parts are, whatever the file that was opened listed
+        const ext = (p: string) => /\.([^./]+)$/.exec(p)?.[1].toLowerCase()
+        const left = new Set(this.paths().map(ext))
+        const lost = new Set(plan.dropped.map(ext).filter((e): e is string => !!e && e !== 'xml' && e !== 'rels' && !left.has(e)))
+        if (lost.size) root.c = root.c.filter((c) => !(isNode(c) && local(c.q) === 'Default' && lost.has((getAttr(c, 'Extension') ?? '').toLowerCase())))
+      }
+      this.setPart(ct, serialize(nodes))
+    }
+    return plan
+  }
+
+  /**
+   * Copies `part` under a new name (next to the original), and with it the parts below it that `own` says belong to
+   * their holder (`own(type)` of the relationship); the others stay shared, pointed at by the copy as by the original.
+   * A duplicated slide's chart is the case: the copy has a chart, a style, colors and an embedded workbook of its own,
+   * where editing the chart of one slide would otherwise change the other. Returns the name of the copy.
+   */
+  async clonePart(part: string, own: (relType: string) => boolean, made = new Map<string, string>()): Promise<string> {
+    const key = normalize(part)
+    const have = made.get(key)
+    if (have) return have
+    const file = part.slice(part.lastIndexOf('/') + 1)
+    const m = /^(.*?)\d*(\.[^./]+)?$/.exec(file)!
+    const dir = dirOf(part)
+    let name = ''
+    for (let i = 1; ; i++) {
+      name = `${dir ? dir + '/' : ''}${m[1]}${i}${m[2] ?? ''}`
+      if (!this.has(name) && ![...made.values()].some((v) => normalize(v) === normalize(name))) break
+    }
+    made.set(key, name)
+    this.setPart(name, new Uint8Array(await (await this.blob(part)).arrayBuffer()))
+    const ct = await this.contentType(part)
+    // an Override only where the extension alone does not give the type
+    if (ct && (await this.contentType('x' + (m[2] ?? ''))) !== ct) await this.setContentType(name, ct)
+    const rp = relsPathFor(part)
+    if (this.has(rp)) {
+      const nodes = parseRaw(await this.text(rp))
+      const root = rootEl(nodes)!
+      for (const c of root.c) {
+        if (!isNode(c) || getAttr(c, 'TargetMode') === 'External') continue
+        const abs = resolvePath(dirOf(part), getAttr(c, 'Target') ?? '')
+        if (!own(getAttr(c, 'Type') ?? '') || !this.has(abs)) continue
+        setAttr(c, 'Target', relativeTarget(dirOf(name), await this.clonePart(abs, own, made)))
+      }
+      this.setPart(relsPathFor(name), serialize(nodes))
+    }
+    return name
   }
 
   /**
@@ -252,8 +589,27 @@ export class OpcPackage {
     const nodes = parseRaw(await this.text(ct))
     const root = rootEl(nodes)!
     if (kidsOf(root, 'Default').some((d) => getAttr(d, 'Extension')?.toLowerCase() === ext.toLowerCase())) return
-    root.c.unshift(el('Default', { Extension: ext, ContentType: contentType }))
+    const node = el('Default', { Extension: ext, ContentType: contentType })
+    if (this.ownOrder) placeByKey(root, 'Default', node, (d) => getAttr(d, 'Extension') ?? '', 0)
+    else {
+      root.c.unshift(node)
+      settleOrder(root, 'Default', (d) => getAttr(d, 'Extension') ?? '', await this.originalKeys(ct, 'Default', 'Extension'), 'before')
+    }
     this.setPart(ct, serialize(nodes))
+  }
+
+  /**
+   * The name of a part holding `bytes`, made from them: `word/media/image-1f0c….png`. The same picture gets the same
+   * name on every copy of the document, whatever the order pictures were added in, and one part however many times
+   * it is added. (A part of that name holding other bytes: never met, 64 bits; the next name made from it.)
+   */
+  contentName(dir: string, base: string, bytes: Uint8Array, ext: string): string {
+    const h = hash128Bytes(bytes)
+    for (let k = 0; ; k++) {
+      const p = `${dir}/${base}-${hexOf(k ? hash128(`${hexOf(h, 32)}#${k}`) : h, 16)}.${ext}`
+      const had = this.changed(p)
+      if (!this.has(p) || (had instanceof Uint8Array && sameBytes(had, bytes))) return p
+    }
   }
 
   /** Free part name like `word/media/image7.png`. */
@@ -271,7 +627,12 @@ export class OpcPackage {
     const root = rootEl(nodes)!
     const pn = '/' + partName.replace(/^\/+/, '')
     root.c = root.c.filter((c) => !(isNode(c) && getAttr(c, 'PartName')?.toLowerCase() === pn.toLowerCase()))
-    if (contentType) root.c.push(el('Override', { PartName: pn, ContentType: contentType }))
+    if (this.ownOrder) {
+      if (contentType) placeByKey(root, 'Override', el('Override', { PartName: pn, ContentType: contentType }), (o) => getAttr(o, 'PartName') ?? '', root.c.length)
+    } else {
+      if (contentType) root.c.push(el('Override', { PartName: pn, ContentType: contentType }))
+      settleOrder(root, 'Override', (o) => getAttr(o, 'PartName') ?? '', await this.originalKeys(ct, 'Override', 'PartName'), 'after')
+    }
     this.setPart(ct, serialize(nodes))
   }
 

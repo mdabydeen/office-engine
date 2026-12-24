@@ -10,7 +10,7 @@ export interface Ev {
   /** 0-based formula cell position */
   readonly r: number
   readonly c: number
-  eval(ast: Ast, top: boolean): Val
+  evaluate(ast: Ast, top: boolean): Val
   cell(sheet: string | undefined, r: number, c: number): Value
   /** visit cells of a range (whole-row/col ranges clipped to the provider's bounds) */
   forEach(rg: RangeV, cb: (v: Value, i: number, j: number) => void): void

@@ -7,6 +7,8 @@
  * PPTX — a point on a slide.
  */
 
+import { hash128 } from './hash'
+
 /** someone who writes or is mentioned in comments; `id`: the host app's user id, when known */
 export interface CommentUser {
   name: string
@@ -20,7 +22,10 @@ export type CommentMention = CommentUser
 export type CommentAnchor = { sheet: string; r: number; c: number } | { slide: string; x: number; y: number }
 
 export interface DocComment {
-  /** durable id: the same after saving and reopening (DOCX durableId, XLSX / PPTX GUID) */
+  /**
+   * durable id: the same after saving and reopening (DOCX durableId, XLSX / PPTX GUID). A workbook comment set under an
+   * id that is no GUID is kept under the GUID made from it (and still answers to the id it was given, `CommentStore.key`)
+   */
   id: string
   /** id of the thread's root comment, for replies */
   parent?: string
@@ -43,8 +48,16 @@ export interface CommentThread {
   replies: DocComment[]
 }
 
-/** the threads of a comment list (replies whose root is gone are left out), roots in list order */
-export function threadsOf(list: Iterable<DocComment>): CommentThread[] {
+const cmp = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
+
+/**
+ * The threads of a comment list (replies whose root is gone are left out): roots in list order, or, given `rank` (the
+ * place of a comment in the file it was read from, none for a new one), those read in the file's order and the new
+ * ones after them by time; replies by time. Ties go to the file's order, then to the id: the order is the comments'
+ * own, never the order in which they were added (two replicas that took the same comments in another order list
+ * them alike, and so does a comment deleted and brought back).
+ */
+export function threadsOf(list: Iterable<DocComment>, rank?: (id: string) => number): CommentThread[] {
   const out: CommentThread[] = []
   const byId = new Map<string, CommentThread>()
   const replies: DocComment[] = []
@@ -56,8 +69,10 @@ export function threadsOf(list: Iterable<DocComment>): CommentThread[] {
       out.push(t)
     }
   }
+  const at = rank ?? (() => Infinity)
   for (const r of replies) byId.get(r.parent!)?.replies.push(r)
-  for (const t of out) t.replies.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0))
+  for (const t of out) t.replies.sort((a, b) => cmp(a.time, b.time) || cmp(at(a.id), at(b.id)) || cmp(a.id, b.id))
+  if (rank) out.sort((a, b) => cmp(at(a.root.id), at(b.root.id)) || cmp(a.root.time, b.root.time) || cmp(a.root.id, b.root.id))
   return out
 }
 
@@ -99,6 +114,25 @@ export function newGuid(): string {
   // version 4, variant 10xx
   const v = h.slice(0, 12) + '4' + h.slice(13, 16) + ((parseInt(h[16], 16) & 3) | 8).toString(16).toUpperCase() + h.slice(17)
   return `{${v.slice(0, 8)}-${v.slice(8, 12)}-${v.slice(12, 16)}-${v.slice(16, 20)}-${v.slice(20, 32)}}`
+}
+
+/**
+ * A GUID made from `seed`, in Office's form: the same seed gives the same GUID on every replica and at every save. For
+ * what a writer must name and the document does not (a new person, a mention): a random one would make two replicas
+ * that hold the same comments write two different files, and the same replica a new file at each save.
+ */
+export function guidFrom(seed: string): string {
+  const h = hash128(seed)
+    .map((x) => x.toString(16).padStart(8, '0'))
+    .join('')
+    .toUpperCase()
+  const v = h.slice(0, 12) + '4' + h.slice(13, 16) + ((parseInt(h[16], 16) & 3) | 8).toString(16).toUpperCase() + h.slice(17)
+  return `{${v.slice(0, 8)}-${v.slice(8, 12)}-${v.slice(12, 16)}-${v.slice(16, 20)}-${v.slice(20, 32)}}`
+}
+
+/** a DOCX paraId made from `seed` (8 hex digits, nonzero, below 0x80000000 as Word requires): see `guidFrom` */
+export function paraIdFrom(seed: string): string {
+  return ((hash128(seed)[0] % 0x7ffffffe) + 1).toString(16).toUpperCase().padStart(8, '0')
 }
 
 /** a DOCX durable id: 8 hex digits, below 0x7FFFFFFF as Word requires */
@@ -152,6 +186,27 @@ export function checkedComment(c: unknown): DocComment | null {
   return out
 }
 
+/**
+ * `s` as an XML file gives it back: without the characters XML 1.0 has no place for (they are left out when it is
+ * written, see `escText`), a half of a surrogate pair that stands alone as U+FFFD (what encoding it to UTF-8 makes of
+ * it). What a store keeps of a comment is written this way, so that the file says what the store holds.
+ */
+export function fileText(s: string): string {
+  let out = ''
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c < 0x20 ? c !== 0x09 && c !== 0x0a && c !== 0x0d : c === 0xfffe || c === 0xffff) continue
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const d = s.charCodeAt(i + 1)
+      if (d >= 0xdc00 && d <= 0xdfff) {
+        out += s[i] + s[i + 1]
+        i++
+      } else out += '\ufffd'
+    } else out += c >= 0xdc00 && c <= 0xdfff ? '\ufffd' : s[i]
+  }
+  return out
+}
+
 /** ISO time without milliseconds (what Office writes) */
 export const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')
 
@@ -189,13 +244,61 @@ export class CommentStore<Orig = unknown> {
     return prev
   }
 
+  /** the id comment `id` is kept under: the one the file gives it back with (a format that writes another makes it here) */
+  key(id: string): string {
+    return id
+  }
+
+  /**
+   * `c` as the file gives it back once saved and read again (a time to the second, a place on the grid the file
+   * counts in, the author as the file can name one…): what the store keeps. A copy that opens a saved file then holds
+   * what a copy that was there holds, and their fingerprints agree.
+   */
+  protected canon(c: DocComment): DocComment {
+    return c
+  }
+
+  /**
+   * Sets (null: deletes) comment `id` as someone asks for it (an editor, a collaborator): kept as the file would give
+   * it back (`key`, `canon`), within what the format allows (`place`). Returns what it was.
+   */
+  put(id: string, c: DocComment | null): DocComment | null {
+    const k = this.key(id)
+    const next = c ? this.place(this.canon({ ...c, id: k })) : null
+    // (what the format has no place for: nothing changes)
+    if (next === undefined) return this.map.get(k) ?? null
+    return this.set(k, next)
+  }
+
+  /** `c` where the format has a place for it (itself; another comment made of it; undefined: nowhere) */
+  protected place(c: DocComment): DocComment | undefined {
+    return c
+  }
+
   /** whether `c` is the comment as read (not changed since) */
   pristine(id: string): boolean {
     return !this.touched.has(id) && this.orig.has(id)
   }
 
-  /** the thread roots, and the replies of each root that is there, in time order */
+  /** the place of each comment read in the file's order (`orig` is filled once, as the file is read) */
+  private ranks?: Map<string, number>
+
+  /**
+   * Whether the comments read from the file come first, in its order (`threads`). A format whose copies do not all
+   * open the same file (XLSX, PPTX: a copy that joins a room opens a snapshot of it, where the comments made since the
+   * upload are comments of the file) says no: what is "of the file" differs between them, and the order is that of
+   * the comments themselves, by time then id.
+   */
+  protected ranked = true
+
+  /**
+   * The thread roots, and the replies of each root that is there, in one order whatever the order of the edits that
+   * made them (see `threadsOf`): what a format writes from it is the same on every replica.
+   */
   threads(): CommentThread[] {
-    return threadsOf(this.map.values())
+    if (!this.ranked) return threadsOf(this.map.values(), () => 0)
+    if (this.ranks?.size !== this.orig.size) this.ranks = new Map([...this.orig.keys()].map((k, i) => [k, i]))
+    const ranks = this.ranks
+    return threadsOf(this.map.values(), (id) => ranks.get(id) ?? Infinity)
   }
 }
