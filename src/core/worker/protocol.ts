@@ -42,8 +42,8 @@ export interface PdfExport {
   /** the document's title in the file's metadata */
   title?: string
   /**
-   * a document or a workbook: the IANA time zone ("Europe/Berlin") its dates are written in: DATE and TIME fields,
-   * `&D` and `&T` of a sheet's header or footer (default the process's own, usually UTC on a server); an unknown one
+   * the IANA time zone ("Europe/Berlin") the file's dates are written in: DATE and TIME fields, `&D` and `&T` of a
+   * sheet's header or footer, automatic dates on slides (default the process's own, usually UTC on a server); an unknown one
    * is a RangeError
    */
   timeZone?: string

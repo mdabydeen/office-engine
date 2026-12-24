@@ -21,6 +21,8 @@ export interface TextEnv {
   footer?: string
   header?: string
   dateTime?: string
+  /** the date is the day's: a field, `dateTime` (may be empty) what it says until a program shows it */
+  dateAuto?: boolean
   /** automatic font color: white on dark backgrounds */
   dark: boolean
   /** relationship id of a link (an external URL or a slide) */
@@ -310,7 +312,8 @@ function segments(p: ONode, base: Record<string, string>, env: TextEnv): Seg[] {
         case 'presentation:header':
         case 'presentation:date-time': {
           const v = k.name === 'presentation:footer' ? env.footer : k.name === 'presentation:header' ? env.header : env.dateTime
-          if (v) out.push({ text: v, t, field: k.name === 'presentation:date-time' && env.slideNo ? 'datetime' : undefined, raw: true }), (space = false)
+          const auto = k.name === 'presentation:date-time' && !!env.dateAuto
+          if (v || auto) out.push({ text: v ?? '', t, field: auto ? 'datetime' : undefined, raw: true }), (space = false)
           break
         }
         default:
@@ -323,7 +326,7 @@ function segments(p: ONode, base: Record<string, string>, env: TextEnv): Seg[] {
   // trailing white space of the paragraph
   const last = out[out.length - 1]
   if (last && !last.raw && !last.br) last.text = last.text.replace(/ $/, '')
-  return out.filter((s) => s.text || s.br)
+  return out.filter((s) => s.text || s.br || s.field)
 }
 
 const clean = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')

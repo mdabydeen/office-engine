@@ -88,8 +88,8 @@ export interface ConvertOptions {
   /** PDF output of a presentation: notes pages after the slides (`true`), or instead of them (`'only'`) */
   notes?: boolean | 'only'
   /**
-   * PDF output of a document or a workbook: the IANA time zone its dates are written in (DATE and TIME fields, `&D`
-   * and `&T` of a header or footer): "Europe/Berlin". Default the process's own, usually UTC on a server. An unknown
+   * PDF output: the IANA time zone the file's dates are written in (DATE and TIME fields, `&D` and `&T` of a header or
+   * footer, automatic dates on slides): "Europe/Berlin". Default the process's own, usually UTC on a server. An unknown
    * one fails with a `ConvertError` `unsupported`.
    */
   timeZone?: string
@@ -334,7 +334,7 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
           const what = opts.slides?.length ? 'Every slide asked for is hidden: ask for them with `hidden: true`' : opts.slides ? 'No slides were asked for' : 'Every slide is hidden: ask for them with `hidden: true`'
           throw new ConvertError(what, 'unsupported')
         }
-        out = (await call('pdf', { ...(opts.slides ? { slides: opts.slides } : {}), ...(opts.hidden ? { hidden: true } : {}), ...(opts.notes ? { notes: opts.notes } : {}), title: baseName(name) })) as Blob
+        out = (await call('pdf', { ...(opts.slides ? { slides: opts.slides } : {}), ...(opts.hidden ? { hidden: true } : {}), ...(opts.notes ? { notes: opts.notes } : {}), ...(timeZone ? { timeZone } : {}), title: baseName(name) })) as Blob
       } else {
         const slides: SlideModel[] = []
         for (const s of info.pptx!.slides) {

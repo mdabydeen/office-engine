@@ -2,6 +2,7 @@ import { colorOf, officeHex, type ColorCtx } from '../color'
 import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
+import { dateFieldText } from './date'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
@@ -444,7 +445,8 @@ export class PptxPresentation {
     return this.tableStyles
   }
 
-  async slide(index: number): Promise<SlideModel> {
+  /** a slide as it is shown at `now` (what its automatic dates say) */
+  async slide(index: number, now = new Date()): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const slide = await this.part(info.path)
@@ -453,7 +455,7 @@ export class PptxPresentation {
     const master = layout?.master
     const theme = master?.theme ?? parseTheme(undefined)
     const clrMap = clrMapOf(slide.root, layout?.clrMap ?? master?.clrMap ?? {})
-    const r = new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles())
+    const r = new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles(), now)
     const els: SlideEl[] = []
     const showSlideMaster = slide.root.a.showMasterSp !== '0'
     if (master && showSlideMaster && layout?.root.a.showMasterSp !== '0') r.walk(master, master.spTree, identity, els, true)
@@ -983,6 +985,8 @@ class SlideRenderer {
     private clrMap: Record<string, string>,
     private index: number,
     private tableStyles: Map<string, XEl>,
+    /** the date automatic date fields show */
+    private now: Date,
   ) {}
 
   private cc(phClr?: string): ColorCtx {
@@ -1313,7 +1317,7 @@ class SlideRenderer {
         if (c.n === 'r' || c.n === 'fld') {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
           let text = textOf(kid(c, 't'))
-          if (c.n === 'fld' && c.a.type === 'slidenum') text = String(this.index + 1)
+          if (c.n === 'fld') text = c.a.type === 'slidenum' ? String(this.index + 1) : (dateFieldText(c.a.type, kid(c, 'rPr')?.a.lang, this.now) ?? text)
           const click = path(c, 'rPr', 'hlinkClick')
           const hrefId = click?.a['r:id']
           const rel = hrefId ? rels.get(hrefId) : undefined

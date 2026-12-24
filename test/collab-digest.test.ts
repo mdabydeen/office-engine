@@ -212,11 +212,12 @@ describe('collab: every copy converts the upload itself', () => {
         client.destroy()
       }
     }
-    // (an automatic date is the day's: not one that changes between two conversions)
-    setSystemTime(new Date(2026, 0, 15, 12))
     try {
+      setSystemTime(new Date(2026, 0, 15, 12))
       const first = await digest()
       expect(first).toMatch(/^[0-9a-f]{16}$/)
+      // (another day: an automatic date in the file is not the day's)
+      setSystemTime(new Date(2026, 0, 16, 9, 30))
       expect(await digest()).toBe(first)
       expect(await Promise.all([digest(), digest(), digest()])).toEqual([first, first, first])
     } finally {

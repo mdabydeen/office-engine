@@ -40,7 +40,7 @@ office-convert serve -p 3000                    # the HTTP service
 | `--hidden`          | PDF: hidden slides and sheets are left out, also when `--slides` / `--sheet` names them                         |
 | `--notes`           | PDF: notes pages after the slides                                                                               |
 | `--notes-only`      | PDF: notes pages instead of the slides                                                                          |
-| `--time-zone`       | PDF: the IANA time zone dates are written in (`Europe/Berlin`): DATE and TIME fields, `&D` and `&T` of a header |
+| `--time-zone`       | PDF: the IANA time zone dates are written in (`Europe/Berlin`): DATE and TIME fields, `&D` and `&T` of a header, automatic dates on slides |
 | `--fonts`           | PDF: a font file or folder to set text in, before the system's (again for more)                                 |
 | `--no-system-fonts` | PDF: the system's fonts are used                                                                                |
 

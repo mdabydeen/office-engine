@@ -3,6 +3,8 @@
  * (.doc, .xls, .ppt). A small file system of storages (folders) and streams (files) in fixed-size sectors.
  */
 
+import { inTimeZone } from '../draw/zone'
+
 const SIGNATURE = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]
 const END_OF_CHAIN = 0xfffffffe
 const FREE = 0xffffffff
@@ -230,4 +232,29 @@ export class Cfb {
     if (!e.size) return new Uint8Array(0)
     return e.size < this.cutoff ? this.miniChain(e.start, e.size) : this.chain(e.start, e.size)
   }
+}
+
+/**
+ * When the file was last saved, by its summary information ([MS-OLEPS]: property 13, a FILETIME); undefined when it
+ * does not say. Its "local" parts are those of UTC, so they are the same on every machine.
+ */
+export function savedDate(cfb: Cfb): Date | undefined {
+  try {
+    const b = cfb.stream('\u0005SummaryInformation')
+    if (!b) return undefined
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength)
+    const set = v.getUint32(44, true)
+    const count = Math.min(v.getUint32(set + 4, true), 100)
+    for (let i = 0; i < count; i++) {
+      if (v.getUint32(set + 8 + i * 8, true) !== 13) continue
+      const at = set + v.getUint32(set + 12 + i * 8, true)
+      // VT_FILETIME: 100 ns since 1601
+      if (v.getUint32(at, true) !== 0x40) return undefined
+      const ms = (v.getUint32(at + 8, true) * 2 ** 32 + v.getUint32(at + 4, true)) / 1e4 - 11644473600000
+      return ms > 0 ? inTimeZone(new Date(ms), 'UTC') : undefined
+    }
+  } catch {
+    // (a damaged stream says nothing)
+  }
+  return undefined
 }
