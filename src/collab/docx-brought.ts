@@ -6,13 +6,8 @@
  * reason. It is told from the ops: which characters of the paragraph the other's edit was made from.
  */
 import { runsText, textDiff, type RRun } from '../react/edit/rich'
+import type { Known } from '../react/docx/DocxEditor'
 import type { DocxOp } from './docx'
-
-/** a paragraph's text (its page-break parts as lines), and which of its characters the edit was made from */
-interface Known {
-  text: string
-  had: boolean[]
-}
 
 /** `text` of which nothing is known to have been there for the edit */
 const none = (text: string): Known => ({ text, had: Array<boolean>(text.length).fill(false) })
@@ -53,15 +48,16 @@ function lines(pids: (number | undefined)[], texts: string[]): { pid: number | u
 }
 
 /**
- * Whether `ops[i]`, a change of paragraphs that brings back paragraph `pid`, was made from all the text the paragraph
- * held when the changes of `prior` took it away: those its author had not seen, in the order they were sequenced. False
- * when that is not certain. `ops`: the author's batch as it was sent (not moved past `prior`), each op made after the
- * ones before it. `prior` may lack changes the author had not seen: ops made while a batch of theirs was on its way, or
- * offline, are moved past what came meanwhile before they are sent, and say which paragraphs that concerns (`missed`).
+ * Which of the text paragraph `pid` held when the changes of `prior` took it away `ops[i]`, a change of paragraphs that
+ * brings it back, was made from: a character counts only when that is certain. Undefined: nothing is known; null: `prior`
+ * did not take it away. `prior`: the changes the author had not seen, in the order they were sequenced. `ops`: the
+ * author's batch as it was sent (not moved past `prior`), each op made after the ones before it. `prior` may lack some:
+ * ops made while a batch of theirs was on its way, or offline, are moved past what came meanwhile before they are sent,
+ * and say which paragraphs that concerns (`missed`).
  */
-export function hadAllOf(ops: readonly DocxOp[], i: number, prior: readonly DocxOp[], pid: number): boolean {
+export function hadOf(ops: readonly DocxOp[], i: number, prior: readonly DocxOp[], pid: number): Known | null | undefined {
   const op = ops[i]
-  if (op?.t !== 'paras') return false
+  if (op?.t !== 'paras') return undefined
   // the paragraphs whose text went into the op, by way of the author's edits before it too
   const from = new Set(op.before)
   // (typing in a paragraph the op has once is made in the op too, see `parasOverText`)
@@ -86,12 +82,13 @@ export function hadAllOf(ops: readonly DocxOp[], i: number, prior: readonly Docx
   const unsure = new Set<number>()
   // those a change of paragraphs wrote other text in: the op does not have it, typing after it is at another place there
   const moved = new Set<number>()
-  let went = false
-  let all = true
+  let held: Known | null | undefined = null
   const gone = (p: number) => {
     if (p !== pid) return
-    went = true
-    all &&= from.has(p) && !missed.has(p) && !unsure.has(p) && (now.get(p)?.had.every(Boolean) ?? true)
+    const k = now.get(p)
+    const sure = from.has(p) && !missed.has(p) && !unsure.has(p) && (held === null || held?.had.every(Boolean))
+    // (no change of its text: all of it, whatever it is)
+    held = sure ? (k ?? none('')) : k && none(k.text)
   }
   for (const c of prior) {
     if (c.t === 'text') {
@@ -137,5 +134,5 @@ export function hadAllOf(ops: readonly DocxOp[], i: number, prior: readonly Docx
       for (const p of had) if (!kept.has(p)) gone(p)
     }
   }
-  return went && all
+  return held
 }

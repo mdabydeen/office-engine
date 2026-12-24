@@ -199,6 +199,26 @@ export function insertText<R extends RRun>(runs: R[], o: number, text: string, s
   return normalize([...l, run, ...r])
 }
 
+/** which characters of `was` are still in `now`, a later state of it: not one that may be what went (of equal ones, any of them) */
+export function stillIn(was: string, now: string): boolean[] {
+  const d = textDiff(was, now)
+  let from = d ? d.at : was.length
+  if (d && d.del && !d.ins) while (from > 0 && was[from - 1] === was[from - 1 + d.del]) from--
+  return Array.from({ length: was.length }, (_, i) => !d || i < from || i >= d.at + d.del)
+}
+
+/**
+ * Where the `del` characters at `at` of `base` are in `cur`, `base` with someone else's change in it; undefined: that is
+ * of them too. (An `x` put in next to an `x` may be either of the two: the one before them, when that is possible.)
+ */
+export function placeAfter(base: string, cur: string, at: number, del: number): number | undefined {
+  const theirs = textDiff(base, cur)
+  if (!theirs) return at
+  if (!theirs.del && theirs.at < at + del) while (theirs.at > at && cur[theirs.at - 1] === cur[theirs.at + theirs.ins - 1]) theirs.at--
+  if (theirs.at + theirs.del <= at) return at - theirs.del + theirs.ins
+  return theirs.at >= at + del ? at : undefined
+}
+
 export function deleteRange<R extends RRun>(runs: R[], a: number, b: number): R[] {
   if (b <= a) return runs
   return normalize([...splitRuns(runs, a)[0], ...splitRuns(runs, b)[1]])

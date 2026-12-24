@@ -14,7 +14,7 @@ import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } 
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
-import { hadAllOf } from './docx-brought'
+import { hadOf } from './docx-brought'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { notElsewhere } from '../react/docx/tables'
 import { normalize, plen, runsText, splitRuns, textDiff, type Pos, type RRun, type Sel } from '../react/edit/rich'
@@ -32,7 +32,7 @@ export interface DocxHost {
 export type BKey = { p: number } | { tid?: number; item?: number }
 
 export type DocxOp =
-  /** `over`: the edit replaced more than the op says, characters by the same ones (see `replacedAlike`); only told, for `hadAllOf` */
+  /** `over`: the edit replaced more than the op says, characters by the same ones (see `replacedAlike`); only told, for `hadOf` */
   | { t: 'text'; pid: number; at: number; del: number; ins: Inline[]; over?: boolean }
   /**
    * `base`: the text of each paragraph of `before` as the op found it, by which a concurrent edit of their text is
@@ -778,16 +778,29 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   /**
-   * The paragraphs a collaborator's op put here that were not here, told to the editor when a step of its history has
-   * them: one made at the same time took them away. Whether the op was made from all the text they had: see `hadAllOf`.
+   * The paragraphs a collaborator's op took away, and those it put here that were not here, told to the editor for the
+   * steps of its history that have them: one made at the same time took them away (what the op had of their text: see
+   * `hadOf`), or an earlier one of theirs that they take back.
    */
   private brought(op: DocxOp, steps: Step[]) {
-    const pidIn = (b: Block) => (b.t === 'p' && b.pid !== undefined ? [b.pid] : [])
-    const were = new Set(steps.flatMap((s) => (s.before as Block[]).flatMap(pidIn)))
-    const put = steps.flatMap((s) => (s.next as Block[]).flatMap(pidIn)).filter((pid) => !were.has(pid))
+    const texts = (side: 'before' | 'next') => {
+      const out = new Map<number, string>()
+      for (const s of steps)
+        for (const b of s[side] as Block[]) {
+          if (b.t !== 'p' || b.pid === undefined) continue
+          const t = out.get(b.pid)
+          out.set(b.pid, (t === undefined ? '' : t + SEP) + runsText(b.runs as RRun[]))
+        }
+      return out
+    }
+    const were = texts('before')
+    const now = texts('next')
+    const put = [...now.keys()].filter((pid) => !were.has(pid))
+    for (const pid of now.keys()) were.delete(pid)
+    if (were.size) this.ed.tookAway(were)
     if (!put.length) return
     const m = this.merges.get(op)
-    for (const pid of this.ed.inHistory(put)) this.ed.cameBack(pid, !!m && hadAllOf(m.sent, m.ops.indexOf(op), m.prior, pid))
+    for (const pid of this.ed.inHistory(put)) this.ed.cameBack(pid, now.get(pid)!, m ? hadOf(m.sent, m.ops.indexOf(op), m.prior, pid) : null)
   }
 
   merged(ops: DocxOp[], prior: DocxOp[], sent: DocxOp[]) {

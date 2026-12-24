@@ -100,6 +100,22 @@ async function pair(body: string, run: (a: Copy, b: Copy, hub: CollabHub, src: B
     }
   }
 }
+/** three on `FOUR`, settled */
+async function trio(run: (a: Copy, b: Copy, c: Copy) => Promise<void>) {
+  const hub = new CollabHub()
+  const src = await bareDocx(FOUR)
+  const cs = [await join(hub, 'Ann', src), await join(hub, 'Bob', src), await join(hub, 'Cy', src)]
+  await settle(cs)
+  try {
+    await run(cs[0], cs[1], cs[2])
+  } finally {
+    for (const c of cs) {
+      c.collab.close()
+      c.client.destroy()
+    }
+  }
+}
+const plenOf = (c: Copy, i: number) => said(c.st.blocks)[i].length
 /** what each does before it hears of the other; the hub has Ann's first */
 async function race(a: Copy, b: Copy, ann: () => void, bob: () => void) {
   b.wire.ms = 20
@@ -300,6 +316,64 @@ describe('collab docx: joins made at the same time, undone', () => {
         await same([a, b], ['Alpha', first, after, 'Bamma', 'End?'])
       })
     })
+
+  describe('a paragraph the other joined and brought back holds what was typed in it: undo and redo of the typing go on', () => {
+    const X = (c: Copy) => opInsert(c.ed, at(1, 2), 'X')
+    // [name, what comes before Bob's join, and while he undoes it; the paragraph without and with the X]
+    const ways: [string, ((a: Copy, b: Copy, c: Copy) => void) | undefined, ((a: Copy, b: Copy, c: Copy) => void) | undefined, string, string][] = [
+      ['nothing else', undefined, undefined, 'Beta', 'BeXta'],
+      ['a third one typed in it before', (_a, _b, c) => opInsert(c.ed, at(1, plenOf(c, 1)), 'cy'), undefined, 'Betacy', 'BeXtacy'],
+      ['the other typed in it before', (_a, b) => opInsert(b.ed, at(1, 0), 'X'), undefined, 'XBeta', 'XBeXta'],
+      ['the third one types elsewhere while the other undoes', undefined, (_a, _b, c) => opInsert(c.ed, at(2, 0), '?'), 'Beta', 'BeXta'],
+    ]
+    for (const [name, before, during, without, withX] of ways)
+      for (const step of ['undo', 'redo'] as const)
+        test(`${step}, ${name}`, async () => {
+          await trio(async (a, b, c) => {
+            const all = [a, b, c]
+            X(a)
+            await settle(all)
+            if (step === 'redo') {
+              a.ed.undo()
+              await settle(all)
+            }
+            before?.(a, b, c)
+            await settle(all)
+            opBackspace(b.ed, at(1, 0))
+            await settle(all)
+            b.wire.ms = during ? 15 : 1
+            b.ed.undo()
+            during?.(a, b, c)
+            await settle(all)
+            const rest = ['Gamma', during ? '?End' : 'End']
+            await same(all, ['Alpha', step === 'undo' ? withX : without, ...rest])
+            for (const x of step === 'undo' ? (['undo', 'redo', 'undo'] as const) : (['redo', 'undo', 'redo'] as const)) {
+              a.ed[x]()
+              await settle(all)
+              await same(all, ['Alpha', x === 'undo' ? without : withX, ...rest])
+            }
+          })
+        })
+
+    test('they brought back an older one, without it: the undo does not take the same characters of another', async () => {
+      await pair(para('Alpha') + table([['t']]) + para('Beta') + para('Gamma') + para('End'), async (a, b) => {
+        const s = at(0, 5, 2, 4)
+        const bob = () => {
+          b.ed.deleteAcross(s.a, s.f)
+          b.ed.undo()
+        }
+        await race(a, b, () => opInsert(a.ed, at(2, 2), 'X'), bob)
+        const there = () => said(a.st.blocks).filter((t) => t.startsWith('Be'))
+        expect(there()).toEqual(['Beta'])
+        opInsert(b.ed, at(said(b.st.blocks).indexOf('Beta'), 2), 'X')
+        await settle([a, b])
+        const both = said(a.st.blocks)
+        expect(there()).toEqual(['BeXta'])
+        await follow(a, b, 'a')
+        await same([a, b], both, false)
+      })
+    })
+  })
 
   test('the other join left the paragraph as it was: redo goes back to what was there before the undo, not further', async () => {
     await pair(FOUR, async (a, b) => {
