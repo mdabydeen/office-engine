@@ -14,7 +14,7 @@ import { PptDocument, type HeadersFooters, type SlideRef } from './document'
 import { BlipStore, patternBmp, type Props } from './escher'
 import { emu, lvlXml, TextStyles, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
-import { allShapes, drawingOf, DrawingWriter, shapeInfo, type ShapeInfo } from './shapes'
+import { allShapes, drawingOf, DrawingWriter, shapeInfo, wordArtText, type ShapeInfo } from './shapes'
 import { progTag, TX, type TextBlock } from './text'
 import { dict } from '../../dict'
 
@@ -484,6 +484,7 @@ function hfValues(hf: HeadersFooters | undefined): TextEnv['values'] {
 
 /** a master footer placeholder's text on a slide: its fields filled, or its text (it may have none) replaced by the slide's value */
 function footerText(s: ShapeInfo, own: TextBlock | undefined, values: TextEnv['values']): TextBlock | undefined {
+  if (!own && wordArtText(s)) return own
   const block = own ?? { type: TX.other, text: '', pfRuns: [], cfRuns: [], levels: [], links: [], fields: new Map() }
   // (a slide number with a text of its own keeps it)
   if (s.ph?.type === 8 && !own) return { ...block, text: '*', fields: new Map([[0, { kind: 'slidenum' }]]) }

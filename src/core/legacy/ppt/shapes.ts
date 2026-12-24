@@ -57,6 +57,9 @@ export function shapeInfo(sp: Rec, masters?: Map<number, Props>, child = false):
   }
 }
 
+/** the text of a WordArt shape (it is not in a text block) */
+export const wordArtText = (s: ShapeInfo) => (s.spt >= 136 && s.spt <= 175 ? s.props.str(P.gtextUNICODE) : undefined)
+
 /** every shape container of a drawing (groups included), depth-first */
 export function allShapes(dg: Rec | undefined, out: Rec[] = [], depth = 0): Rec[] {
   if (!dg || depth > MAX_DEPTH) return out
@@ -376,7 +379,7 @@ export class DrawingWriter {
     // a picture frame or object whose picture is missing (or one no viewer shows) is left out
     if ((s.spt === 75 || s.flags & 0x10) && !s.textbox) return ''
     const block = this.textOf(s)
-    const wordArt = s.spt >= 136 && s.spt <= 175 ? p.str(P.gtextUNICODE) : undefined
+    const wordArt = wordArtText(s)
     const body = block && block.text.length ? paragraphsXml(block, this.c.env) : wordArt ? this.wordArt(s, wordArt, f) : ''
     const hasText = /<a:(r|fld)[ >]/.test(body)
 

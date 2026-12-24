@@ -407,13 +407,18 @@ describe('OpenDocument presentation conversion', () => {
           // (nothing named, nothing said)
           notes('<presentation:footer/><presentation:date-time/>') +
           notes(' <text:s/> ') +
-          notes('On <text:page-name/>'),
+          notes('On <text:page-name/>') +
+          // (an empty notes page: its placeholder's text is the program's)
+          notes('Click to add notes <text:page-number/>').replace('presentation:class="notes"', 'presentation:class="notes" presentation:placeholder="true"') +
+          notes('<text:a xlink:href="https://example.org">Docs: <presentation:footer/></text:a>', ' presentation:use-footer-name="f2"'),
       }),
     )
     const now = new Date()
-    expect(slides.map((s) => s.notes)).toEqual(['Notes header, Notes footer, March 2026', `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`, 'March 2026', undefined, undefined, 'On Slide 6'])
+    expect(slides.map((s) => s.notes)).toEqual(['Notes header, Notes footer, March 2026', `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`, 'March 2026', undefined, undefined, 'On Slide 6', undefined, 'Docs: Notes footer'])
     expect(await part('ppt/notesSlides/notesSlide2.xml')).toMatch(/type="datetime1">.*<a:t><\/a:t><\/a:fld>/)
-    for (const n of [4, 5]) await expect(part(`ppt/notesSlides/notesSlide${n}.xml`)).rejects.toThrow('Missing part')
+    // a link around a field is on the field too
+    expect((await part('ppt/notesSlides/notesSlide8.xml'))!.match(/<a:hlinkClick r:id="rId\d+"\/>/g)).toHaveLength(2)
+    for (const n of [4, 5, 7]) await expect(part(`ppt/notesSlides/notesSlide${n}.xml`)).rejects.toThrow('Missing part')
   })
 
   test('a picture cropped by fo:clip, an image fill, a table with merged cells, an embedded object', async () => {

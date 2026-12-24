@@ -323,6 +323,12 @@ describe('PowerPoint 97-2003', () => {
     const xml = await (await pptx(b.build())).text('ppt/slides/slide1.xml')
     expect(xml).toMatch(/<p:ph type="dt"[^>]*>.*<a:fld id="[^"]+" type="datetime1">/)
     expect(xml.match(/<p:sp>/g)).toHaveLength(1)
+
+    // WordArt has its text elsewhere: it stays
+    const art = (type: number, x: number) => shape({ spt: 136, at: [x, 3936, 1344, 288], ph: [type, type - 5], complex: [[0x00c0, new Uint8Array(Buffer.from('Logo\0', 'utf16le'))]] })
+    m.shapes.splice(2, 3, art(7, 432), art(9, 1968), art(8, 3984))
+    b.headersFooters = { flags: 1 | 2 | 8 | 0x20, footer: 'Quarterly review' }
+    expect(shapes((await openPpt(b.build())).slides[0]).map(textOf)).toEqual(['Logo', 'Logo', 'Logo'])
   })
 
   test('comments become PPTX comments with their author, date, text and place', async () => {

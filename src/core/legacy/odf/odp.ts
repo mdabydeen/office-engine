@@ -372,7 +372,7 @@ export class OdpConverter {
     const nameAttr = isDefaultName(name) ? '' : ` name="${escAttr(name!)}"`
     // speaker notes, with the footer, header and date they name themselves
     const notesEl = child(page, 'presentation:notes')
-    const notesFrame = children(notesEl).find((f) => f.attrs['presentation:class'] === 'notes' && child(f, 'draw:text-box'))
+    const notesFrame = children(notesEl).find((f) => f.attrs['presentation:class'] === 'notes' && f.attrs['presentation:placeholder'] !== 'true' && child(f, 'draw:text-box'))
     let notes: [Part, string] | undefined
     if (notesEl && notesFrame) {
       const notesPart = new Part(`ppt/notesSlides/notesSlide${k + 1}.xml`)
