@@ -67,6 +67,8 @@ export interface TextEnv {
   slideNumber?: number
   /** values of the date, footer and header fields; the headers and footers date format */
   values?: { date?: string; footer?: string; header?: string; dateFormat?: number }
+  /** the number of the next field: counted per conversion, so that a file converted again gives the same bytes */
+  nextField: () => number
 }
 
 /** ColorIndexStruct → RRGGBB */
@@ -181,8 +183,6 @@ export function lvlXml(n: number, pf: PF, cf: CF, env: TextEnv): string {
 /** characters removed from run text (fields and breaks are handled before) */
 const CONTROL = /[\u0000-\u0008\u000c\u000e-\u001f￾￿]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g
 
-let fieldSeq = 0
-
 /** the a:p elements of a text */
 export function paragraphsXml(block: TextBlock, env: TextEnv): string {
   const text = block.text
@@ -251,7 +251,7 @@ export function paragraphsXml(block: TextBlock, env: TextEnv): string {
 /** a field: the slide number, a date, the footer or header text */
 function fieldXml(field: Field, cf: CF, env: TextEnv, link: string): string {
   const rPr = rPrXml(cf, env, 'rPr', link)
-  const id = `{B6F15528-21DE-4FAA-801E-${(++fieldSeq).toString(16).padStart(12, '0').toUpperCase()}}`
+  const id = `{B6F15528-21DE-4FAA-801E-${env.nextField().toString(16).padStart(12, '0').toUpperCase()}}`
   if (field.kind === 'slidenum') return `<a:fld id="${id}" type="slidenum">${rPr}<a:t>${env.slideNumber ?? '‹#›'}</a:t></a:fld>`
   if (field.kind === 'date') {
     // a footer's date on a slide: the slide's value (a fixed date, or today's)

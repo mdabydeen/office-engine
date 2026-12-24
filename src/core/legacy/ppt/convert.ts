@@ -161,8 +161,11 @@ export class PptConverter {
     return this.ownScheme(m.rec) ?? (m.main ? DEFAULT_SCHEME : this.schemeOf(this.masterRecs.get(m.mainId ?? -1), depth + 1))
   }
 
+  private fieldCount = 0
+  private nextField = () => ++this.fieldCount
+
   private env(part: Part, m: MasterRec | undefined, scheme: string[], slideNumber?: number, values?: TextEnv['values']): TextEnv {
-    return { doc: this.doc, styles: this.styles(m), scheme, link: (info) => this.link(info, part), slideNumber, values }
+    return { doc: this.doc, styles: this.styles(m), scheme, link: (info) => this.link(info, part), slideNumber, values, nextField: this.nextField }
   }
 
   private writer(part: Part, env: TextEnv, extra: Partial<ConstructorParameters<typeof DrawingWriter>[0]> = {}): DrawingWriter {

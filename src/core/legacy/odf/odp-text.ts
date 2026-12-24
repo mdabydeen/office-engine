@@ -25,6 +25,8 @@ export interface TextEnv {
   dark: boolean
   /** relationship id of a link (an external URL or a slide) */
   link(href: string): string | undefined
+  /** the number of the next field: counted per conversion, so that a file converted again gives the same bytes */
+  nextField(): number
   /** text properties over every run's (fontwork: the size and color of the shape) */
   force?: Record<string, string>
 }
@@ -326,8 +328,7 @@ function segments(p: ONode, base: Record<string, string>, env: TextEnv): Seg[] {
 
 const clean = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
 
-let fieldSeq = 0
-const fieldId = () => `{6A0D3C52-8F14-4B2E-9C1D-${String(++fieldSeq % 1e12).padStart(12, '0')}}`
+const fieldId = (n: number) => `{6A0D3C52-8F14-4B2E-9C1D-${String(n % 1e12).padStart(12, '0')}}`
 
 function runsXml(segs: Seg[], env: TextEnv): string {
   let out = ''
@@ -336,7 +337,7 @@ function runsXml(segs: Seg[], env: TextEnv): string {
     const click = link ? `<a:hlinkClick r:id="${link}"${s.href!.startsWith('#') ? ' action="ppaction://hlinksldjump"' : ''}/>` : undefined
     const rPr = rPrXml('rPr', s.t, env, click)
     if (s.br) out += `<a:br>${rPrXml('rPr', s.t, env)}</a:br>`
-    else if (s.field) out += `<a:fld id="${fieldId()}" type="${s.field === 'slidenum' ? 'slidenum' : 'datetime1'}">${rPr}<a:t>${escText(clean(s.text))}</a:t></a:fld>`
+    else if (s.field) out += `<a:fld id="${fieldId(env.nextField())}" type="${s.field === 'slidenum' ? 'slidenum' : 'datetime1'}">${rPr}<a:t>${escText(clean(s.text))}</a:t></a:fld>`
     else {
       // line breaks inside a text (declared footer texts…) become a:br
       s.text.split(/\r\n|[\r\n\u2028]/).forEach((part, k) => {

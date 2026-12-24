@@ -68,6 +68,7 @@ export class OdpConverter {
   private decls = new Map<string, Map<string, ONode>>()
   private layoutCount = 0
   private themeCount = 0
+  private fieldCount = 0
   private W = 0
   private H = 0
 
@@ -91,6 +92,7 @@ export class OdpConverter {
       hidden: this.hidden,
       ids: { n: 1 },
       link: (href) => this.link(part, href),
+      nextField: () => ++this.fieldCount,
       image: async (el) => {
         const f = await media.get(el)
         return f ? { rid: part.rel('image', '../media/' + f.name), ext: f.type, w: f.w, h: f.h } : undefined

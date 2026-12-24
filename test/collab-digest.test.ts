@@ -199,3 +199,20 @@ describe('collab: divergence check through the engine', () => {
     close(cs)
   }, 30000)
 })
+
+describe('collab: every copy converts the upload itself', () => {
+  test.each(['ppt', 'odp'])('%s: conversions in one process, one after the other and at once, have one fingerprint', async (ext) => {
+    // (a server without workers converts the files of all its rooms in one process)
+    const digest = async () => {
+      const client = await DocumentClient.open(Bun.file(S(`sample.${ext}`)) as unknown as Blob, { worker: false })
+      try {
+        return await client.call('collab.digest')
+      } finally {
+        client.destroy()
+      }
+    }
+    const first = await digest()
+    expect(await digest()).toBe(first)
+    expect(await Promise.all([digest(), digest(), digest()])).toEqual([first, first, first])
+  })
+})
