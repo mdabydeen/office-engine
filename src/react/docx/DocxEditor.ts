@@ -1154,11 +1154,13 @@ export class DocxEditor implements RichHost<Paragraph> {
       const target = ([i, j]: [number, number]) => t.rows[i].cells[j].blocks.map((_, b) => `${bi}.${i}.${j}.${b}`).find((pa) => this.para(pa))
       const step = shift ? -1 : 1
       let k = cells.findIndex(([i, j]) => i === ri && j === ci) + step
-      while (cells[k] && !target(cells[k])) k += step
       if (k >= cells.length) {
         this.tableOp('rowBelow')
         return true
       }
+      while (cells[k] && !target(cells[k])) k += step
+      // (none of the cells after this one takes text: the caret stays)
+      if (k >= cells.length) return true
       // (Shift+Tab in the first cell selects its text)
       const pa = target(cells[k] ?? [ri, ci])
       const p = pa && this.para(pa)

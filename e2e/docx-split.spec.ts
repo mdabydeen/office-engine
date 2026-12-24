@@ -147,6 +147,22 @@ describe('Tab in a table', () => {
     expect(own.slice(1)).toEqual(['2', '3'])
     expect(v.errors).toEqual([])
   })
+
+  test('stays in the last cell that takes text when those after it do not: no row is added in between', async () => {
+    const cell = (body: string) => `<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${body}</w:tc>`
+    const inner = table([['inner']], { widths: [2000] })
+    // (the table is all the document holds: a new row has no paragraph of the body to be made from)
+    const v = await open(bareDocx(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid><w:tr>${cell(para('one'))}${cell(para('two'))}</w:tr><w:tr>${cell(inner)}${cell(inner)}</w:tr></w:tbl>`))
+    await v.page.locator('[data-pa="0.0.1.0"]').click()
+    await v.page.keyboard.press('Tab')
+    await v.page.waitForTimeout(150)
+    await v.page.keyboard.insertText('2')
+    await v.page.waitForTimeout(200)
+    const t = (await docxBlocks((await v.save()).bytes)).find((b): b is Table => b.t === 'tbl')!
+    expect(t.rows.length).toBe(2)
+    expect(t.rows[0].cells.map((c) => c.blocks.map((b) => (b.t === 'p' ? paraText(b) : '')).join(''))).toEqual(['one', 'two2'])
+    expect(v.errors).toEqual([])
+  })
 })
 
 describe('a paragraph longer than the rest of a page', () => {
