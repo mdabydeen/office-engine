@@ -1126,6 +1126,24 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replace(r.pas, next, sel, { label: 'para', want: true })
   }
 
+  /**
+   * The caret was moved while the view was yet to draw an edit (or the worker's answer to one): once drawn, the caret
+   * goes to where it was moved, not back to where the edit left it.
+   */
+  moved(sel: Sel) {
+    if (!this.pendSel) return
+    this.pendingSel = sel
+    this.pendingNoRefocus = false
+  }
+
+  /** Moves the caret (or selection); when that place is not drawn, the view goes there. */
+  private moveTo(sel: Sel) {
+    if (this.input.restore(sel)) return this.moved(sel)
+    this.pendingSel = sel
+    this.pendingNoRefocus = false
+    this.changed()
+  }
+
   tab(sel: Sel, shift: boolean): boolean {
     if (sel.f.pa.includes('.')) {
       // move between table cells (Tab on the last cell adds a row)
@@ -1140,7 +1158,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [nr, nc] = cells[Math.max(0, k)]
       const pa = `${bi}.${nr}.${nc}.0`
       const p = this.para(pa)
-      this.input.restore({ a: { pa, o: 0 }, f: { pa, o: p ? plen(p.runs as RRun[]) : 0 } })
+      this.moveTo({ a: { pa, o: 0 }, f: { pa, o: p ? plen(p.runs as RRun[]) : 0 } })
       return true
     }
     const p = this.para(sel.a.pa)
@@ -1191,8 +1209,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (ci !== row.cells.length - 1 || pi !== row.cells[ci].blocks.length - 1) return false
     const after = String(bi + 1)
     if (!this.para(after)) return false
-    const to = { a: { pa: after, o: 0 }, f: { pa: after, o: 0 } }
-    if (!this.input.restore(to)) this.pendingSel = to
+    this.moveTo({ a: { pa: after, o: 0 }, f: { pa: after, o: 0 } })
     return true
   }
 
@@ -2156,7 +2173,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** selects the inline object at (pa, o) */
   selectObject(pa: string, o: number) {
     const sel = { a: { pa, o }, f: { pa, o: o + 1 } }
-    this.input.restore(sel)
+    this.moveTo(sel)
     this.onSelection(sel)
   }
 

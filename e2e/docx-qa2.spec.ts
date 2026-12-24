@@ -270,6 +270,32 @@ describe('QA 2: table, find, print', () => {
     expect(texts(bs)).toContain('After')
   })
 
+  test('Tab and ArrowRight in a table hold when the edit before them is drawn after them', async () => {
+    const v = await blank()
+    await v.btn('Insert table').click()
+    await v.page.locator('.de-gridpick button').nth(8 + 1).click()
+    await v.page.waitForFunction(() => document.querySelectorAll('.de-pages td').length === 4)
+    // the key comes in the same task as the letter, before the view is drawn again; the next letter after that
+    await v.page.evaluate(async () => {
+      const root = document.querySelector('.de-pages')!
+      const type = (data: string) => root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true, composed: true }))
+      const press = (key: string) => root.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, composed: true }))
+      for (const [c, key] of [['a', 'Tab'], ['b', 'Tab'], ['c', 'Tab'], ['d', 'ArrowRight']]) {
+        type(c)
+        press(key)
+        while (!root.textContent!.includes(c)) await new Promise((r) => setTimeout(r, 5))
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      type('After')
+    })
+    await v.page.waitForTimeout(300)
+    const bs = await saved(v)
+    const t = bs.find((b): b is Table => b.t === 'tbl')!
+    expect(t.rows.map((r) => r.cells.map((c) => c.blocks.map((b) => (b.t === 'p' ? paraText(b) : '')).join('')))).toEqual([['a', 'b'], ['c', 'd']])
+    expect(texts(bs)).toContain('After')
+    expect(v.errors).toEqual([])
+  })
+
   test('N2-014: Find matches text typed decomposed with a composed query', async () => {
     const v = await blank()
     await v.page.keyboard.insertText('Vie\u0302\u0323t Nam, Vi\u1ec7t')

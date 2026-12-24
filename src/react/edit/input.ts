@@ -34,6 +34,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   backspaceAtStart?(pa: string, p: P): boolean
   /** Tab inside a paragraph (e.g. indent list); true when handled */
   tab?(sel: Sel, shift: boolean): boolean
+  /** the input moved the caret itself (not the browser): an edit still to be drawn does not take it back */
+  moved?(sel: Sel): void
   /** Enter in an empty paragraph (e.g. leave a list); true when handled */
   enterAtEmpty?(pa: string, p: P): boolean
   /** line breaks stay inside this paragraph (a code block): Enter and pasted lines make "\n", not paragraphs */
@@ -909,14 +911,15 @@ export class RichInput {
         return
       }
     }
+    // (where the caret is going to be, not where the view still shows it: the letter typed before may not be drawn yet)
+    const at = NAV.has(e.key) ? this.live() : null
     if (NAV.has(e.key)) this.expected = null
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey && this.crossPart(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey)) {
       e.preventDefault()
       return
     }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.shiftKey && !e.altKey) {
-      const sel = this.live()
-      if (sel && collapsed(sel) && this.host.arrow?.(sel, e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault()
+      if (at && collapsed(at) && this.host.arrow?.(at, e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault()
       return
     }
     if (e.key === 'Tab' && !mod) {
@@ -947,7 +950,9 @@ export class RichInput {
     else if (dir === -1 && from > 0 && sel.f.o <= from) o = prevBoundary(text, from)
     else return false
     const f = { pa: sel.f.pa, o }
-    if (!this.restore(extend ? { a: sel.a, f } : caret(f))) return false
+    const next = extend ? { a: sel.a, f } : caret(f)
+    if (!this.restore(next)) return false
+    this.host.moved?.(next)
     // shown: the view scrolls to it (the browser does that for the caret it moves itself)
     const n = getSel(root)?.focusNode
     const r = n && document.createRange()
