@@ -77,16 +77,16 @@ export class Part {
     return id
   }
 
-  get relsPath(): string {
-    const slash = this.path.lastIndexOf('/')
-    return `${this.path.slice(0, slash)}/_rels/${this.path.slice(slash + 1)}.rels`
-  }
-
   /** a relationship of its own, whether or not the target has one: for references counted by their position */
   addRel(type: string, target: string, external = false): string {
     const id = `rId${this.rels.length + 1}`
     this.rels.push(`<Relationship Id="${id}" Type="${REL_NS}/${type}" Target="${escAttr(target)}"${external ? ' TargetMode="External"' : ''}/>`)
     return id
+  }
+
+  get relsPath(): string {
+    const slash = this.path.lastIndexOf('/')
+    return `${this.path.slice(0, slash)}/_rels/${this.path.slice(slash + 1)}.rels`
   }
 
   relsXml(): string {

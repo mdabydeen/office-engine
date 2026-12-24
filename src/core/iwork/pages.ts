@@ -378,7 +378,14 @@ export class PagesConverter {
   }
 
   private noteLabel(n: number): string {
-    return this.noteFormat === 1 ? roman(n) : this.noteFormat === 2 ? NOTE_SYMBOLS[(n - 1) % NOTE_SYMBOLS.length].repeat(Math.floor((n - 1) / NOTE_SYMBOLS.length) + 1) : String(n)
+    switch (this.noteFormat) {
+      case 1:
+        return roman(n)
+      case 2:
+        return NOTE_SYMBOLS[(n - 1) % NOTE_SYMBOLS.length].repeat(Math.floor((n - 1) / NOTE_SYMBOLS.length) + 1)
+      default:
+        return String(n)
+    }
   }
 
   private noteRef(id: number, rPr: string): string {

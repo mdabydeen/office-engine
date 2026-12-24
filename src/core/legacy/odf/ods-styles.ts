@@ -54,13 +54,31 @@ export function borderSide(v: string | undefined): Side | undefined {
   }
   if (style === 'none' || style === 'hidden' || width <= 0) return undefined
   const heavy = width >= 1.25
-  const x =
-    style === 'dotted' ? 'dotted'
-    : style === 'double' || style === 'double-thin' ? 'double'
-    : style === 'dashed' || style === 'fine-dashed' || style === 'dash' ? (heavy ? 'mediumDashed' : 'dashed')
-    : style === 'dash-dot' || style === 'dot-dash' ? (heavy ? 'mediumDashDot' : 'dashDot')
-    : style === 'dash-dot-dot' || style === 'dot-dot-dash' ? (heavy ? 'mediumDashDotDot' : 'dashDotDot')
-    : width >= 2.25 ? 'thick' : heavy ? 'medium' : 'thin'
+  let x: string
+  switch (style) {
+    case 'dotted':
+      x = 'dotted'
+      break
+    case 'dashed':
+    case 'fine-dashed':
+    case 'dash':
+      x = heavy ? 'mediumDashed' : 'dashed'
+      break
+    case 'dash-dot':
+    case 'dot-dash':
+      x = heavy ? 'mediumDashDot' : 'dashDot'
+      break
+    case 'dash-dot-dot':
+    case 'dot-dot-dash':
+      x = heavy ? 'mediumDashDotDot' : 'dashDotDot'
+      break
+    case 'double':
+    case 'double-thin':
+      x = 'double'
+      break
+    default:
+      x = width >= 2.25 ? 'thick' : heavy ? 'medium' : 'thin'
+  }
   return { style: x, color }
 }
 

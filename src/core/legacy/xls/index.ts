@@ -6,13 +6,13 @@
  * adds. Chart sheets become empty sheets; pictures, charts, conditional formats and data validation are left out.
  */
 import type { Cfb } from '../cfb'
-import { packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSheetName, smlVmlNotes, xlsxPack, type XlsxPackSheet } from '../../ooxml'
+import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSheetName, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { colName } from '../../xlsx/workbook'
 import { codepageDecoder, Parts, R, str8At } from './biff'
 import { formulaText, quoteSheet, Unsupported, type FormulaEnv } from './formula'
 import { readSheet, type Note, type SheetEnv } from './sheet'
-import { sheetXml, xstr, XML_HEAD, type SheetOut } from './sheet-xml'
+import { sheetXml, xstr, type SheetOut } from './sheet-xml'
 import { BlobSource } from '../../source'
 import { ZipArchive } from '../../zip'
 import { Palette, readFont, readXf, readXfExt, themeColors, XlsxStyles, type Font, type Xf } from './styles'
@@ -487,7 +487,7 @@ class SharedStrings {
 
   xml(): string {
     const all = this.sst.length + this.extraList.length
-    const parts = [`${XML_HEAD}<sst ${'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'} count="${all}" uniqueCount="${all}">`]
+    const parts = [`${XML_HEAD}<sst ${SML_NS} count="${all}" uniqueCount="${all}">`]
     for (let i = 0; i < this.sst.length; i += 4096) parts.push(this.sst.slice(i, i + 4096).map((s) => this.si(s)).join(''))
     parts.push(this.extraList.map((s) => this.si(s)).join(''))
     parts.push('</sst>')
@@ -518,7 +518,7 @@ function commentsXml(notes: Note[]): string {
     return `<comment ref="${colName(n.c)}${n.r + 1}" authorId="${a}"><text>${body}</text></comment>`
   })
   return (
-    `${XML_HEAD}<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>${authors.map((a) => `<author>${xstr(a)}</author>`).join('')}</authors>` +
+    `${XML_HEAD}<comments ${SML_NS}><authors>${authors.map((a) => `<author>${xstr(a)}</author>`).join('')}</authors>` +
     `<commentList>${list.join('')}</commentList></comments>`
   )
 }

@@ -6,13 +6,13 @@
  * sections their page setup, headers and footers. Spec: ODF 1.2 / 1.3, part 3 (schema) chapters 5 (text), 9 (tables),
  * 10 (drawing), 16 (styles), 20 (formatting properties).
  */
-import { Part } from '../../ooxml'
+import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { child, children, isEl, type OdfPackage, type ONode, textContent, toHex, toPt } from './common'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
 import { coreXml, endWithParagraph, isoDate, notesXml, NS, packDocx, type PackPart, prependRuns, Runs, settingsXml, WML } from './odt-package'
-import { pPrXml, rPrXml, type RP, tw, XML_HEAD } from './odt-props'
+import { pPrXml, rPrXml, type RP, tw } from './odt-props'
 import { OdtStyles, type RunCtx } from './odt-styles'
 import { tableXml, type TableHost } from './odt-table'
 import { dict } from '../../dict'

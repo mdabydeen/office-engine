@@ -314,13 +314,39 @@ class VisioConverter {
     if (pattern === 1) return { t: 'solid', paint: fg }
     // the gradient patterns of older drawings: foreground to background
     if (pattern >= 25 && pattern <= 40) {
-      const two = [{ pos: 0, paint: fg }, { pos: 1, paint: bg }]
-      const axial = [{ pos: 0, paint: bg }, { pos: 0.5, paint: fg }, { pos: 1, paint: bg }]
-      const pat: Record<number, [typeof two, number]> = {
-        25: [two, 0], 26: [axial, 0], 27: [two, 180], 28: [two, 90], 29: [axial, 90],
-        30: [two, 270], 31: [two, 45], 32: [axial, 45], 33: [two, 135], 34: [axial, 135],
+      const two = [
+        { pos: 0, paint: fg },
+        { pos: 1, paint: bg },
+      ]
+      const axial = [
+        { pos: 0, paint: bg },
+        { pos: 0.5, paint: fg },
+        { pos: 1, paint: bg },
+      ]
+      switch (pattern) {
+        case 25:
+          return { t: 'grad', stops: two, angle: 0 }
+        case 26:
+          return { t: 'grad', stops: axial, angle: 0 }
+        case 27:
+          return { t: 'grad', stops: two, angle: 180 }
+        case 28:
+          return { t: 'grad', stops: two, angle: 90 }
+        case 29:
+          return { t: 'grad', stops: axial, angle: 90 }
+        case 30:
+          return { t: 'grad', stops: two, angle: 270 }
+        case 31:
+          return { t: 'grad', stops: two, angle: 45 }
+        case 32:
+          return { t: 'grad', stops: axial, angle: 45 }
+        case 33:
+          return { t: 'grad', stops: two, angle: 135 }
+        case 34:
+          return { t: 'grad', stops: axial, angle: 135 }
+        default:
+          return { t: 'grad', stops: two, angle: 0, radial: true }
       }
-      return pat[pattern] ? { t: 'grad', stops: pat[pattern][0], angle: pat[pattern][1] } : { t: 'grad', stops: two, angle: 0, radial: true }
     }
     // hatches: lines of the foreground over the background, shown as the mix a thin hatch reads as
     const mix = (a: string, b: string, t: number) => {

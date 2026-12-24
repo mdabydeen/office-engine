@@ -1,10 +1,9 @@
 /** A worksheet as read → the XLSX worksheet part. */
+import { SML_NS_R as NS, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { formulaText } from './formula'
 import { BOOL, col, ERR, FORMULA, MAX_COL, NUM, RICH, SST, STR, type FormulaCell, type Link, type Note, type SheetEnv, type SheetModel } from './sheet'
 
-const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 
 export interface SheetOut {
   xml: string[]

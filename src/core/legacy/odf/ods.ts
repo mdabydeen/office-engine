@@ -10,7 +10,7 @@
  * last column: those are never expanded. Empty rows below the content are dropped (unless formatted, and few),
  * and a row's last run of empty formatted cells is cut at the sheet's used width (its look kept as the row's).
  */
-import { packXlsx, Part, SML_CT as SML, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
+import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
@@ -674,7 +674,7 @@ class OdsConverter {
           .join('')
         pack.add(
           `xl/comments${k + 1}.xml`,
-          `${XML_HEAD}<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${list}</commentList></comments>`,
+          `${XML_HEAD}<comments ${SML_NS}><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${list}</commentList></comments>`,
           `${SML}.comments+xml`,
         )
         pack.add(`xl/drawings/vmlDrawing${k + 1}.vml`, smlVmlNotes(s.notes.map((n) => ({ r: n.r, c: n.c, shown: n.note.shown })), block))

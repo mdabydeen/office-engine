@@ -1,5 +1,4 @@
 /** The page setup and view settings of the sheets of an OpenDocument spreadsheet, as XLSX writes them. */
-import { dict } from '../../dict'
 import { escText } from '../../raw'
 import { child, children, textContent, toPt, type OdfStyles, type ONode } from './common'
 
@@ -32,16 +31,37 @@ export function viewSettings(root: ONode | undefined) {
   return { tables, global }
 }
 
-const HF_CODE: Record<string, string> = dict({
-  'text:page-number': '&P', 'text:page-count': '&N', 'text:sheet-name': '&A', 'text:title': '&F', 'text:file-name': '&F',
-  'text:date': '&D', 'text:time': '&T', 'text:tab': ' ', 'text:line-break': '\n',
-})
-
 /** header / footer text with Excel's codes (&P page, &N pages, &A sheet, &F file, &D date, &T time) */
 function hfText(n: ONode): string {
-  const walk = (x: ONode | string): string =>
-    typeof x === 'string' ? x.replace(/&/g, '&&') : x.name === 'text:s' ? ' '.repeat(Math.min(rep(x.attrs['text:c']), 100)) : HF_CODE[x.name] ?? x.kids.map(walk).join('')
-  return children(n).filter((p) => p.name === 'text:p' || p.name === 'text:h').map(walk).join('\n')
+  const walk = (x: ONode | string): string => {
+    if (typeof x === 'string') return x.replace(/&/g, '&&')
+    switch (x.name) {
+      case 'text:page-number':
+        return '&P'
+      case 'text:page-count':
+        return '&N'
+      case 'text:sheet-name':
+        return '&A'
+      case 'text:title':
+      case 'text:file-name':
+        return '&F'
+      case 'text:date':
+        return '&D'
+      case 'text:time':
+        return '&T'
+      case 'text:s':
+        return ' '.repeat(Math.min(rep(x.attrs['text:c']), 100))
+      case 'text:tab':
+        return ' '
+      case 'text:line-break':
+        return '\n'
+    }
+    return x.kids.map(walk).join('')
+  }
+  return children(n)
+    .filter((p) => p.name === 'text:p' || p.name === 'text:h')
+    .map(walk)
+    .join('\n')
 }
 
 function headerFooter(n: ONode | undefined): string {
