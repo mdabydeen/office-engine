@@ -1398,7 +1398,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
   const grid = `<${W}tblGrid>${spec.cols.map((w) => `<${W}gridCol ${W}w="${Math.round(w * 20)}"/>`).join('')}</${W}tblGrid>`
   const firstTcPr = rows.length ? kidOf(rawCells(rows[0])[0], 'tcPr') : undefined
   // the merged cells by the column they start at, `end` the row after their last one
-  const cont: ({ end: number; span: number; cell: CellSpec } | undefined)[] = []
+  const cont = new Map<number, { end: number; span: number; cell: CellSpec }>()
   let out = `<${W}tbl${orig?.a ?? ''}>${serialize(tblPr)}${grid}`
   const tcPrFor = (src: [number, number] | undefined, g: number, span: number, vm?: 'restart' | 'continue', shd?: string, cell?: CellSpec) => {
     const tpl = src ? kidOf(rawCells(rows[src[0]] ?? ({ c: [] } as unknown as RNode))[src[1]], 'tcPr') : undefined
@@ -1425,9 +1425,10 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
     let tcs = ''
     let g = 0
     let k = 0
+    for (const [at, c] of cont) if (ri >= c.end) cont.delete(at)
     // every cell of the row is written, also past the grid's last column (a file's grid may have fewer than its rows)
     for (;;) {
-      const c = cont[g]
+      const c = cont.get(g)
       if (c && ri < c.end) {
         // the merged cell's properties (Word draws its sides and bottom from the continuation cells)
         tcs += `<${W}tc>${tcPrFor(c.cell.src, g, c.span, 'continue', c.cell.shd, c.cell)}<${W}p/></${W}tc>`
@@ -1438,12 +1439,15 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
       if (!cell) {
         // a hole in the grid before a merged cell that goes on in this row: filled with an empty cell like that one, or
         // the merged cell would end here
-        const next = cont.find((x, at) => at > g && x && ri < x.end)
+        let to = Infinity
+        for (const at of cont.keys()) if (at > g && at < to) to = at
+        const next = cont.get(to)
         if (!next) break
-        tcs += `<${W}tc>${tcPrFor(next.cell.src, g, 1, undefined, next.cell.shd, next.cell)}<${W}p/></${W}tc>`
+        // (one cell however wide the hole is: a file may say it is of any width)
+        tcs += `<${W}tc>${tcPrFor(next.cell.src, g, to - g, undefined, next.cell.shd, next.cell)}<${W}p/></${W}tc>`
         // (the columns the row left out before its first cell are written now)
         if (trPr) removeKids((trPr = clone(trPr)), (l) => l === 'gridBefore' || l === 'wBefore')
-        g++
+        g = to
         continue
       }
       const span = Math.max(1, cell.colSpan)
@@ -1468,7 +1472,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
       // (a cell ends with a paragraph: Word does not open a file where one ends with a table)
       if (after) content += `${after}<${W}p/>`
       tcs += `<${W}tc>${tcPrFor(cell.src, g, span, cell.rowSpan > 1 ? 'restart' : undefined, cell.shd, cell)}${content || `<${W}p/>`}</${W}tc>`
-      if (cell.rowSpan > 1) cont[g] = { end: ri + cell.rowSpan, span, cell }
+      if (cell.rowSpan > 1) cont.set(g, { end: ri + cell.rowSpan, span, cell })
       g += span
     }
     out += `<${W}tr${trSrc?.a ?? ''}>${trPr ? serialize(trPr) : ''}${tcs}</${W}tr>`

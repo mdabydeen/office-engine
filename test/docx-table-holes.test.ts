@@ -195,6 +195,19 @@ describe('a table with a hole in its grid is saved with every text (#130)', () =
     }
   })
 
+  test('a hole of any width is one cell', async () => {
+    const wide = 1_000_000_000
+    const d = await open(await file(tbl(2, cell('a', `<w:gridSpan w:val="${wide}"/>`) + cell('b', down), `<w:trPr><w:gridBefore w:val="${wide}"/></w:trPr>${cell('', on)}`)))
+    const t = tableOf(d)
+    // (as the editor may have it: the second row without a cell of its own, the merged one over both)
+    const rows = [{ ...t.rows[0], cells: [t.rows[0].cells[0], { ...t.rows[0].cells[1], rowSpan: 2 }] }, { ...t.rows[1], cells: [] }]
+    d.ed.replaceBlocks(d.st.blocks.indexOf(t), 1, [{ ...t, rows, tid: 9_000_001 }], null)
+    await settle(d)
+    const xml = await xmlOf(await d.client.call('save'))
+    expect(xml.match(/<w:tc>/g)).toHaveLength(4)
+    expect(xml.match(new RegExp(`w:gridSpan w:val="${wide}"`, 'g'))).toHaveLength(2)
+  })
+
   test('a row shorter than the others stays so', async () => {
     const d = await open(await file(tbl(3, cell('a') + cell('b') + cell('c'), cell('d'), cell('e') + cell('f') + cell('g'))))
     await rewrite(d)
