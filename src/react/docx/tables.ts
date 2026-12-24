@@ -65,15 +65,17 @@ export function deleteRow(t: Table, ri: number): Table | null {
   if (t.rows.length <= 1) return null
   const { cells } = gridOf(t)
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
+  // (no further than the table's last row: a span an older editor, or a collaborator's, left may pass it)
+  const spanOf = (c: GridCell) => Math.min(c.cell.rowSpan, t.rows.length - c.ri)
   for (const c of cells) {
-    if (c.ri < ri && c.ri + c.cell.rowSpan > ri) rows[c.ri].cells[c.ci] = { ...rows[c.ri].cells[c.ci], rowSpan: c.cell.rowSpan - 1 }
+    if (c.ri < ri && c.ri + spanOf(c) > ri) rows[c.ri].cells[c.ci] = { ...rows[c.ri].cells[c.ci], rowSpan: spanOf(c) - 1 }
   }
   // a merged cell that starts in the row goes on in the next one (alone there when one row of it is left): else that row loses its column
   const next = ri + 1
-  const starts = cells.filter((c) => c.ri === ri && c.cell.rowSpan > 1).sort((a, b) => b.g - a.g)
+  const starts = cells.filter((c) => c.ri === ri && spanOf(c) > 1).sort((a, b) => b.g - a.g)
   for (const c of starts) {
     const before = cells.filter((x) => x.ri === next && x.g < c.g).length
-    rows[next].cells.splice(before, 0, { ...c.cell, rowSpan: c.cell.rowSpan - 1 })
+    rows[next].cells.splice(before, 0, { ...c.cell, rowSpan: spanOf(c) - 1 })
   }
   rows.splice(ri, 1)
   return { ...t, rows }
@@ -113,10 +115,21 @@ export function deleteCol(t: Table, g: number): Table | null {
     else remove.add(`${c.ri}:${c.ci}`)
   }
   rows.forEach((r, ri) => (r.cells = r.cells.filter((_, ci) => !remove.has(`${ri}:${ci}`))))
+  // a row left without cells of its own goes: the merged cells over it cover that much less, else they would reach into
+  // the rows after it, or past the last one
+  rows.forEach((r, ri) => {
+    r.cells = r.cells.map((c) => {
+      const rowSpan = rows.slice(ri, ri + c.rowSpan).filter((x) => x.cells.length).length
+      return rowSpan === c.rowSpan ? c : { ...c, rowSpan }
+    })
+  })
+  const left = rows.filter((r) => r.cells.length)
+  // (short rows: no cell stood in another column)
+  if (!left.length) return null
   const total = t.cols.reduce((a, b) => a + b, 0)
   const cols = [...t.cols]
   cols.splice(g, 1)
-  return { ...t, rows: rows.filter((r) => r.cells.length), cols: total && cols.length ? scaleCols(cols, total) : cols }
+  return { ...t, rows: left, cols: total && cols.length ? scaleCols(cols, total) : cols }
 }
 
 /** whether two top-level blocks are the same one: a paragraph by its id, a table by its id or its body item */
