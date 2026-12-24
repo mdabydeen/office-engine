@@ -482,15 +482,17 @@ function hfValues(hf: HeadersFooters | undefined): TextEnv['values'] {
   return { date: hf.userDate && !hf.todayDate ? (hf.userDateText ?? '') : undefined, footer: hf.footerText ?? '', header: hf.headerText ?? '', dateFormat: format }
 }
 
-/** a master footer placeholder's text on a slide: its fields filled, or its text replaced by the slide's value */
-function footerText(s: ShapeInfo, block: TextBlock | undefined, values: TextEnv['values']): TextBlock | undefined {
-  if (!block) return block
+/** a master footer placeholder's text on a slide: its fields filled, or its text (it may have none) replaced by the slide's value */
+function footerText(s: ShapeInfo, own: TextBlock | undefined, values: TextEnv['values']): TextBlock | undefined {
+  const block = own ?? { type: TX.other, text: '', pfRuns: [], cfRuns: [], levels: [], links: [], fields: new Map() }
+  // (a slide number with a text of its own keeps it)
+  if (s.ph?.type === 8 && !own) return { ...block, text: '*', fields: new Map([[0, { kind: 'slidenum' }]]) }
   const kind = s.ph?.type === 9 ? 'footer' : s.ph?.type === 7 ? 'date' : undefined
-  if (!kind || [...block.fields.values()].some((f) => f.kind === kind)) return block
+  if (!kind || [...block.fields.values()].some((f) => f.kind === kind)) return own
   const value = values?.[kind]
   // (an automatic date: a field in place of the text)
   if (kind === 'date' && values && value === undefined) return { ...block, text: '*', fields: new Map([[0, { kind }]]), links: [] }
-  if (value === undefined) return block
+  if (value === undefined) return own
   return { ...block, text: value, fields: new Map(), links: [] }
 }
 

@@ -308,6 +308,23 @@ describe('PowerPoint 97-2003', () => {
     expect(await zip.text('ppt/slides/slide1.xml')).toContain('<a:outerShdw')
   })
 
+  test("a master's date, footer and number boxes without a text: the slide's values are shown in them", async () => {
+    const b = new PptBuilder()
+    const m = defaultMaster()
+    const box = (type: number, x: number) => shape({ spt: 1, at: [x, 3936, 1344, 288], ph: [type, type - 5] })
+    m.shapes.splice(2, 3, box(7, 432), box(9, 1968), box(8, 3984))
+    b.master(m)
+    b.headersFooters = { flags: 1 | 4 | 8 | 0x20, date: 'May 2004', footer: 'Quarterly review' }
+    b.slide({ layout: 16, shapes: [] })
+    const { slides } = await openPpt(b.build())
+    expect(shapes(slides[0]).map((e) => [textOf(e), e.box.x])).toEqual([['May 2004', px(432)], ['Quarterly review', px(1968)], ['1', px(3984)]])
+    // an automatic date is a field, not today's text
+    b.headersFooters = { flags: 1 | 2 }
+    const xml = await (await pptx(b.build())).text('ppt/slides/slide1.xml')
+    expect(xml).toMatch(/<p:ph type="dt"[^>]*>.*<a:fld id="[^"]+" type="datetime1">/)
+    expect(xml.match(/<p:sp>/g)).toHaveLength(1)
+  })
+
   test('comments become PPTX comments with their author, date, text and place', async () => {
     const b = new PptBuilder()
     b.master(defaultMaster())
