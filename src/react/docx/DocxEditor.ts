@@ -1423,6 +1423,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       return
     }
     next = { ...next, tid: t.tid ?? this.nextPid++ }
+    // (a cell may start with a table: in its first paragraph)
+    const [, r, c] = caret.split('.').map(Number)
+    const first = next.rows[r]?.cells[c]?.blocks.findIndex((b) => b.t === 'p') ?? 0
+    if (first > 0) caret = `${bi}.${r}.${c}.${first}`
     this.replaceBlocks(bi, 1, [next], { a: { pa: caret, o: 0 }, f: { pa: caret, o: 0 } })
   }
 

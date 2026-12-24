@@ -10,6 +10,7 @@ import { registerHost } from '../src/collab/hosts'
 import { startCollab } from '../src/collab'
 import { MemoryTransport } from '../src/collab/transport'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
+import { opInsert } from '../src/react/edit/input'
 import { deleteCol, deleteRow, gridOf, mergeCells, newTable, rectOf } from '../src/react/docx/tables'
 import { runsText, type RRun } from '../src/react/edit/rich'
 import { bareDocx, para, table } from './docx-builder'
@@ -161,6 +162,38 @@ describe('deleting a row after a merge down and a deleted column (#133)', () => 
     expect(grid(tableOf(x.st))).toEqual(['abcd abcd', 'abcd abcd'])
     expect(caret(x)).toBe('abcd')
     expect(grid(await saved(x))).toEqual(['abcd abcd', 'abcd abcd'])
+  })
+
+  test('a cell that starts with a table: the caret is in its first paragraph, and what is typed there is saved', async () => {
+    // [size, a merge, the cell with the table, the cell of the caret, what is deleted]
+    const cases: [[number, number], [string, string] | null, string, string, 'delCol' | 'delRow'][] = [
+      [[2, 2], null, 'a', 'b', 'delCol'],
+      [[2, 2], null, 'a', 'c', 'delRow'],
+      [[3, 3], ['b', 'e'], 'f', 'd', 'delCol'],
+    ]
+    for (const [size, merge, into, del, kind] of cases) {
+      const x = await load(await bareDocx(para('top') + table(letters(...size)).replace(para(into), table([['in']]) + para(into)) + para('end')))
+      const at = (text: string) => gridOf(tableOf(x.st)).cells.find((c) => c.cell.blocks.some((b) => b.t === 'p' && runsText(b.runs as RRun[]) === text))!
+      const caretIn = (text: string) => {
+        const c = at(text)
+        const pa = `1.${c.ri}.${c.ci}.${c.cell.blocks.findIndex((b) => b.t === 'p')}`
+        return { a: { pa, o: 0 }, f: { pa, o: 0 } }
+      }
+      if (merge) {
+        x.ed.input.lastSel = { a: caretIn(merge[0]).a, f: caretIn(merge[1]).f }
+        expect(x.ed.mergeCells()).toBe(true)
+      }
+      x.ed.input.lastSel = caretIn(del)
+      x.ed.tableOp(kind)
+      const to = x.ed.pendingSel!
+      expect(x.ed.para(to.f.pa)).toBeDefined()
+      if (!merge) expect(to).toEqual(caretIn(into))
+      x.ed.input.lastSel = to
+      opInsert(x.ed, to, 'typed')
+      const xml = JSON.stringify(gridOf(await saved(x)).cells)
+      expect(xml).toContain('typed')
+      expect(xml).toContain('"in"')
+    }
   })
 
   test('short rows, the only column with cells deleted: no table without rows is left', async () => {
