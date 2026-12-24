@@ -11,10 +11,17 @@ import { shape, STYLE, VisioBuilder } from './visio-builder'
 
 const TYPES = '[Content_Types].xml'
 const unzip = async (b: Blob | Uint8Array<ArrayBuffer>) => ZipArchive.open(new BufferSource(b instanceof Blob ? new Uint8Array(await b.arrayBuffer()) : b))
-/** the parts `[Content_Types].xml` lists, in its order: numbers left out, and one name for a run of the same */
-async function listed(zip: ZipArchive): Promise<string> {
-  const names = [...(await zip.text(TYPES)).matchAll(/PartName="\/(?:word|xl|ppt)\/([^"]*)"/g)].map((m) => m[1].replace(/^.*\//, '').replace(/\d*\.xml$/, ''))
-  return names.filter((n, i) => n !== names[i - 1]).join(' ')
+/** the parts `[Content_Types].xml` lists, in its order: consecutive numbers of one name as a range */
+function listed(xml: string): string {
+  const runs: { name: string; from: number; to: number }[] = []
+  for (const [, path] of xml.matchAll(/PartName="\/(?:word|xl|ppt)\/([^"]*)\.xml"/g)) {
+    const [, name, digits] = /([^/]*?)(\d*)$/.exec(path)!
+    const n = Number(digits)
+    const last = runs.at(-1)
+    if (last?.name === name && n === last.to + 1) last.to = n
+    else runs.push({ name, from: n, to: n })
+  }
+  return runs.map((r) => r.name + (r.from || '') + (r.to > r.from ? `-${r.to}` : '')).join(' ')
 }
 const sample = async (path: string) => new Uint8Array(await Bun.file(new URL(`../${path}`, import.meta.url)).arrayBuffer())
 
@@ -68,25 +75,28 @@ describe('OoxmlPack', () => {
 })
 
 // A document's fingerprint is made of the bytes of its parts, `[Content_Types].xml` among them: the same file converted by
-// another version of the engine has to give the same bytes, so the order of its list is not free to change.
-describe('the parts a converter lists in [Content_Types].xml keep their order', () => {
+// another version of the engine has to give the same bytes, so neither the order of its list nor a type in it is free to
+// change. The checksum covers the whole part (the types of pictures too); the list says what moved when it differs.
+describe('[Content_Types].xml of a converter keeps its bytes', () => {
   test.each([
-    ['doc', 'document header footer footnotes styles numbering settings fontTable', async () => unzip((await convertCfb(await sample('test/fixtures/legacy/sample.doc'))).file)],
-    ['rtf', 'document styles numbering settings footnotes header footer', async () => unzip((await convertRtf(await sample('test/fixtures/legacy/sample.rtf'))).file)],
-    ['odt', 'document styles settings numbering footnotes header footer', async () => unzip((await convertOdfZip(await unzip(await sample('test/fixtures/legacy/sample.odt'))))!.file)],
-    ['xls', 'workbook styles sharedStrings sheet', async () => unzip((await convertCfb(await sample('test/fixtures/legacy/sample.xls'))).file)],
-    ['ods', 'workbook styles sharedStrings sheet comments', async () => unzip((await convertOdfZip(await unzip(await sample('test/fixtures/legacy/sample.ods'))))!.file)],
-    ['ppt', 'presentation slide comment slide slideMaster theme slideMaster theme slideLayout theme notesMaster notesSlide commentAuthors', async () => unzip((await convertCfb(await sample('test/fixtures/legacy/sample.ppt'))).file)],
-    ['odp', 'presentation slideLayout slide slideLayout slide theme slideMaster theme notesMaster notesSlide', async () => unzip((await convertOdfZip(await unzip(await sample('test/fixtures/legacy/sample.odp'))))!.file)],
-    ['pages', 'document styles numbering header footer', async () => (await openIwork(await unzip(await sample('playground/public/samples/sample.pages')))).zip],
-    ['numbers', 'workbook styles sharedStrings sheet', async () => (await openIwork(await unzip(await sample('playground/public/samples/sample.numbers')))).zip],
-    ['key', 'presentation slideMaster theme slideLayout slide', async () => (await openIwork(await unzip(await sample('playground/public/samples/sample.key')))).zip],
-    ['vsdx', 'presentation slideMaster slideLayout theme slide', async () => unzip(await visioToPptx(await unzip(await sample('playground/public/samples/sample.vsdx'))))],
-    ['csv', 'workbook sheet styles', async () => unzip(await rowsToXlsx([['a', 'b']]))],
-    ['txt', 'document styles numbering', async () => unzip(await parasToDocx(textToParas('text')))],
-    ['blank presentation', 'presentation slideMaster slideLayout slide theme', async () => unzip(await blankPptx())],
-  ])('%s', async (_, order, convert) => {
-    expect(await listed(await convert())).toBe(order)
+    ['doc', 'document header1 footer1 footnotes styles numbering settings fontTable', 'a7f23cd1', async () => unzip((await convertCfb(await sample('test/fixtures/legacy/sample.doc'))).file)],
+    ['rtf', 'document styles numbering settings footnotes header1 footer1', 'b7ca27b9', async () => unzip((await convertRtf(await sample('test/fixtures/legacy/sample.rtf'))).file)],
+    ['odt', 'document styles settings numbering footnotes header1 footer2', '4a232a0e', async () => unzip((await convertOdfZip(await unzip(await sample('test/fixtures/legacy/sample.odt'))))!.file)],
+    ['xls', 'workbook styles sharedStrings sheet1-3', 'db4fee3c', async () => unzip((await convertCfb(await sample('test/fixtures/legacy/sample.xls'))).file)],
+    ['ods', 'workbook styles sharedStrings sheet1-4 comments1', 'cbff5e13', async () => unzip((await convertOdfZip(await unzip(await sample('test/fixtures/legacy/sample.ods'))))!.file)],
+    ['ppt', 'presentation slide1-2 comment2 slide3-5 slideMaster1 theme1 slideMaster2 theme2 slideLayout1-6 theme3 notesMaster1 notesSlide2 commentAuthors', 'e946605d', async () => unzip((await convertCfb(await sample('test/fixtures/legacy/sample.ppt'))).file)],
+    ['odp', 'presentation slideLayout1 slide1 slideLayout2 slide2-6 theme1 slideMaster1 theme2 notesMaster1 notesSlide1-2', '520d9564', async () => unzip((await convertOdfZip(await unzip(await sample('test/fixtures/legacy/sample.odp'))))!.file)],
+    ['pages', 'document styles numbering header1 footer2', '6d869f75', async () => (await openIwork(await unzip(await sample('playground/public/samples/sample.pages')))).zip],
+    ['numbers', 'workbook styles sharedStrings sheet1-3', 'db4fee3c', async () => (await openIwork(await unzip(await sample('playground/public/samples/sample.numbers')))).zip],
+    ['key', 'presentation slideMaster1 theme1 slideLayout1 slide1-5', '1fd6ec62', async () => (await openIwork(await unzip(await sample('playground/public/samples/sample.key')))).zip],
+    ['vsdx', 'presentation slideMaster1 slideLayout1 theme1 slide1-2', 'c8123d0f', async () => unzip(await visioToPptx(await unzip(await sample('playground/public/samples/sample.vsdx'))))],
+    ['csv', 'workbook sheet1 styles', 'cc79080a', async () => unzip(await rowsToXlsx([['a', 'b']]))],
+    ['txt', 'document styles numbering', 'ac4a8874', async () => unzip(await parasToDocx(textToParas('text')))],
+    ['blank presentation', 'presentation slideMaster1 slideLayout1-3 slide1 theme1', '3f5149e4', async () => unzip(await blankPptx())],
+  ])('%s', async (_, order, checksum, convert) => {
+    const xml = await (await convert()).text(TYPES)
+    expect(listed(xml)).toBe(order)
+    expect(Bun.hash.crc32(xml).toString(16)).toBe(checksum)
   })
 })
 
@@ -102,7 +112,7 @@ test('a metafile in a Visio drawing is listed as binary data, a PNG picture as o
 
 test('imageLoader: a picture is read once; one that cannot be read is null, with a warning in words whatever was thrown', async () => {
   const warnings: string[] = []
-  const thrown: Record<string, unknown> = { error: new Error('gone'), like: { message: 'bad CRC' }, text: 'no', none: undefined, bare: Object.create(null) }
+  const thrown: Record<string, unknown> = { error: new Error('gone'), like: { message: 'bad CRC' }, code: { message: 404 }, text: 'no', none: undefined, bare: Object.create(null) }
   let reads = 0
   const load = imageLoader(
     async (name) => {
@@ -117,5 +127,5 @@ test('imageLoader: a picture is read once; one that cannot be read is null, with
   expect(reads).toBe(1)
   expect(await load('missing')).toBeNull()
   for (const name of Object.keys(thrown)) expect(await load(name)).toBeNull()
-  expect(warnings).toEqual(['gone', 'bad CRC', 'no', 'undefined', 'an error'])
+  expect(warnings).toEqual(['gone', 'bad CRC', '404', 'no', 'undefined', 'an error'])
 })

@@ -437,10 +437,10 @@ describe('xls: records xlwt does not write', () => {
     const rels = await x.text('xl/worksheets/_rels/sheet1.xml.rels')
     const target = (id: string) => new RegExp(`Id="${id}"[^>]*Target="([^"]*)"`).exec(rels)?.[1]
     const xml = await x.text('xl/worksheets/sheet1.xml')
-    expect([...xml.matchAll(/<hyperlink ref="(\w+)" r:id="(\w+)"/g)].map((m) => [m[1], target(m[2])])).toEqual([
-      ['A1', 'https://a.example/'],
-      ['A2', 'https://a.example/'],
-      ['A3', 'https://b.example/'],
+    expect([...xml.matchAll(/<hyperlink ref="(\w+)" r:id="(\w+)"/g)].map((m) => [m[1], m[2], target(m[2])])).toEqual([
+      ['A1', 'rId1', 'https://a.example/'],
+      ['A2', 'rId2', 'https://a.example/'],
+      ['A3', 'rId3', 'https://b.example/'],
     ])
     expect(await x.text('xl/workbook.xml')).toContain('<sheet name=" A " ')
   })

@@ -10,8 +10,7 @@ export { sniffImage }
 /** what went wrong, in words, whatever was thrown (an object with no way to be a string included) */
 function reason(e: unknown): string {
   try {
-    const message = (e as Error | undefined)?.message
-    return typeof message === 'string' ? message : String(e)
+    return String((e as Error | undefined)?.message ?? e)
   } catch {
     return 'an error'
   }
