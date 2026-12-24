@@ -1882,7 +1882,10 @@ async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?
     const num = commentNumbering(comments)
     // (the body as the file has it when no edit reached it: never the one a previous save left in the package, whose
     // new comments were numbered for that save's document)
-    const fixed = fixCommentMarks(body ?? doc.prefix + doc.items.join('') + doc.suffix, comments, num)
+    const fixed = fixCommentMarks(body ?? doc.prefix + doc.items.join('') + doc.suffix, comments, num, (n) => {
+      const ref = new RegExp(`<(?:\\w+:)?commentReference\\b[^>]*?\\s(?:\\w+:)?id="${n}"`)
+      return doc.items.some((x) => ref.test(x))
+    })
     body = fixed.xml
     const lost = [...comments.inBody].some((id) => !fixed.found.has(id))
     if (comments.dirty || lost) files = docxCommentFiles(comments, num, fixed.found)

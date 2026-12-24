@@ -10,6 +10,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
 import { runsText, type RRun, type Sel } from '../src/react/edit/rich'
+import { wordDocx } from './comments-builder'
 import { bareDocx, para, table, wordPart } from './docx-builder'
 
 /**
@@ -65,6 +66,8 @@ async function check(x: Open, anyOrder = false): Promise<string> {
 }
 
 const at = (a: number, o: number, b = a, p = o): Sel => ({ a: { pa: String(a), o }, f: { pa: String(b), o: p } })
+/** the start of the first paragraph */
+const at0 = (x: Open) => at(x.st.blocks.findIndex((b) => b.t === 'p'), 0)
 /** the caret goes into table `bi` (there is no page to have it) */
 function inTable(x: Open, bi: number, o = 0): Sel {
   const sel = { a: { pa: `${bi}.0.0.0`, o }, f: { pa: `${bi}.0.0.0`, o } }
@@ -338,6 +341,106 @@ test('comment marks taken out of a control keep the namespaces declared there, w
   }
 })
 
+describe('a comment whose range stands around a table, its reference in it', () => {
+  /** a table whose last paragraph has the references of the threads 0 (with its reply 1) and 3 */
+  const src = (around: (table: string, start: string, end: string) => string) =>
+    wordDocx({
+      body: (ref) =>
+        para('One') +
+        around(T('t').replace('</w:p>', `${ref(0)}${ref(1)}${ref(3)}</w:p>`), '<w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:commentRangeStart w:id="3"/>', '<w:commentRangeEnd w:id="0"/><w:commentRangeEnd w:id="1"/><w:commentRangeEnd w:id="3"/>') +
+        para('Two'),
+    })
+  /** the body and the comments saved (2 is in the comments alone, before too); no run stands between blocks, every comment of the file has its marks */
+  async function saved(x: Open) {
+    await check(x)
+    const blob = await x.client.call('save')
+    const body = await bodyOf(blob)
+    expect(body.replace(/<w:p(?: [^>]*)?>.*?<\/w:p>/g, '')).not.toMatch(/<w:r[ >]/)
+    const zip = await ZipArchive.open(new BlobSource(blob))
+    const ids = [...(await zip.text('word/comments.xml')).matchAll(/<w:comment w:id="(\d+)"/g)].map((m) => m[1]).filter((id) => id !== '2')
+    for (const id of ids) for (const l of ['commentRangeStart', 'commentRangeEnd', 'commentReference']) expect(body.split(`<w:${l} w:id="${id}"/>`)).toHaveLength(2)
+    expect(body.match(/<w:commentReference /g) ?? []).toHaveLength(ids.length)
+    expect((await zip.text('word/commentsExtended.xml')).match(/<w15:commentEx /g) ?? []).toHaveLength(ids.length + 1)
+    return { body, ids }
+  }
+  const marks = (ids: string[], l: string) => ids.map((id) => `<w:${l} w:id="${id}"/>`).join('')
+  const refs = (ids: string[]) => ids.map((id) => `<w:r><w:commentReference w:id="${id}"/></w:r>`).join('')
+
+  for (const [name, wrap] of [['in a control', control], ['without a control', (xml: string) => xml]] as const) {
+    test(`${name}: the table deleted, the comments and their replies go with it`, async () => {
+      for (const beside of ['', para('In')]) {
+        const x = await editor(await src((t, s, e) => wrap(s + t + e + beside)))
+        op(x, 1, 'delTable')
+        const { body, ids } = await saved(x)
+        expect(ids).toEqual([])
+        expect(body).not.toContain('commentRange')
+      }
+    })
+
+    test(`${name}: the deletion undone, and done again`, async () => {
+      const x = await editor(await src((t, s, e) => wrap(s + t + e)))
+      const was = await x.client.call('collab.digest')
+      op(x, 1, 'delTable')
+      await settle(x.ed)
+      const gone = await x.client.call('collab.digest')
+      x.ed.undo()
+      expect((await saved(x)).ids).toEqual(['0', '1', '3'])
+      // (and the reference is in the table again)
+      expect((await saved(x)).body).toMatch(/<w:tbl>.*commentReference.*<\/w:tbl>/)
+      x.ed.redo()
+      await settle(x.ed)
+      expect(await x.client.call('collab.digest')).toBe(gone)
+      expect(gone).not.toBe(was)
+      expect((await saved(x)).ids).toEqual([])
+    })
+
+    test(`${name}: the references go to the last paragraph of the range that is still there`, async () => {
+      const ids = ['0', '1', '3']
+      // (the last paragraph has text, none, is an empty element; only one before the table is left; one in another table)
+      for (const [before, after] of [['', para('In')], ['', '<w:p><w:pPr/></w:p>'], ['', `${para('In')}<w:p/>`], ['<w:p/>', ''], ['', T('u') + '<w:p/>']]) {
+        const x = await editor(await src((t, s, e) => wrap(s + before + t + after + e)))
+        op(x, before ? 2 : 1, 'delTable')
+        const { body, ids: kept } = await saved(x)
+        expect(kept).toEqual(ids)
+        expect(body.indexOf(marks(ids, 'commentRangeStart'))).toBeGreaterThan(0)
+        const at = body.indexOf('<w:commentReference ')
+        expect(body.slice(at, at + body.slice(at).indexOf('</w:p>'))).toMatch(/w:id="3"\/><\/w:r>$/)
+        // (saved from the file read again, the same)
+        const again = await editor(await x.client.call('save'))
+        opInsert(again.ed, at0(again), 'y')
+        again.ed.undo()
+        expect((await saved(again)).body).toBe(body)
+      }
+      const x = await editor(await src((t, s, e) => wrap(s + t + '<w:p/>' + e)))
+      op(x, 1, 'delTable')
+      expect((await saved(x)).body).toContain(`${marks(ids, 'commentRangeStart')}<w:p>${refs(ids)}</w:p>${marks(ids, 'commentRangeEnd')}`)
+    })
+  }
+
+  test('a range left with its start or its end alone goes; one with its reference elsewhere stays as it was', async () => {
+    const x = await editor(await src((t, s, e) => s + t.replace('</w:p>', `${e}</w:p>`)))
+    op(x, 1, 'delTable')
+    expect((await saved(x)).ids).toEqual([])
+    const y = await editor(await src((t, s, e) => t.replace('<w:r>', `${s}<w:r>`) + e))
+    op(y, 1, 'delTable')
+    expect((await saved(y)).ids).toEqual([])
+    const elsewhere = (ref: (id: number) => string) => para('One') + T('t') + `<w:commentRangeStart w:id="3"/>${T('u')}<w:commentRangeEnd w:id="3"/><w:p>${ref(3)}</w:p>`
+    const z = await editor(await wordDocx({ body: elsewhere }))
+    op(z, 1, 'delTable')
+    await check(z)
+    expect(await bodyOf(await z.client.call('save'))).toContain('<w:commentRangeEnd w:id="3"/><w:p><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="3"/></w:r></w:p>')
+  })
+
+  test('a comment that never had a reference is not lost by an edit elsewhere', async () => {
+    const x = await editor(await wordDocx({ body: () => para('One') + '<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/>' + para('Two') }))
+    opInsert(x.ed, at(1, 0), 'y')
+    await check(x)
+    const blob = await x.client.call('save')
+    expect(await bodyOf(blob)).toContain('<w:commentRangeStart w:id="3"/><w:commentRangeEnd w:id="3"/><w:p>')
+    expect(await (await ZipArchive.open(new BlobSource(blob))).text('word/comments.xml')).toContain('Spans two')
+  })
+})
+
 test('a document streamed again: its tables have the numbers they had, and are saved', async () => {
   const none = '<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="100"/></w:tblGrid><w:tr><w:tc/></w:tr></w:tbl>'
   const x = await editor(await bareDocx(para('One') + T('a') + control(para('In') + none + T('b') + para('Out')) + para('Two')))
@@ -540,6 +643,29 @@ describe('shared', () => {
     expect(hub.snapshot('r', snap)).toBe(true)
     op(a, 3, 'rowAbove')
     expect(await same([a, b, await join(hub, src, 'd', () => 0, snap.seq)])).toBe('One{In[a][b]zOut}Two')
+  })
+
+  test('a table deleted with the references of the comments around it: the same for both, undone too', async () => {
+    for (const wrap of [control, (xml: string) => xml])
+      for (const after of ['', '<w:p/>', para('Out')]) {
+        const mark = (l: string) => [0, 1, 3].map((id) => `<w:commentRange${l} w:id="${id}"/>`).join('')
+        const src = await wordDocx({ body: (ref) => para('One') + wrap(mark('Start') + T('t').replace('</w:p>', `${ref(0)}${ref(1)}${ref(3)}</w:p>`) + after + mark('End')) + para('Two') })
+        const hub = new CollabHub()
+        const [a, b] = [await join(hub, src, 'a'), await join(hub, src, 'b')]
+        await idle(a, b)
+        op(a, 1, 'delTable')
+        opInsert(b.ed, at(0, 0), 'z')
+        await idle(a, b)
+        a.ed.undo()
+        // (nothing saved yet: what an undo after a save leaves of the comments is another matter)
+        await same([a, b, await join(hub, src, 'c')])
+        expect((await bodyOf(await b.client.call('save'))).match(/<w:commentReference /g)).toHaveLength(3)
+        a.ed.redo()
+        await same([a, b, await join(hub, src, 'd')])
+        await snapshot(hub, src, a)
+        expect((await bodyOf(await b.client.call('save'))).match(/<w:commentReference /g) ?? []).toHaveLength(after ? 3 : 0)
+        for (const c of rooms.splice(0)) c.close()
+      }
   })
 
   test('random edits of two at once: both save the same file, as one who joins later does', async () => {

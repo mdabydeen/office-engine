@@ -173,6 +173,37 @@ export interface FixResult {
   found: Set<string>
 }
 
+/** where a mark stands: in a paragraph or between blocks, and the last paragraph that ended before it */
+interface MarkPlace {
+  inside: boolean
+  para?: { at: number; end: number; W: string; self: boolean }
+}
+
+/** the places of the marks at `ats` (ascending) in body XML */
+function placesOf(xml: string, ats: number[]): Map<number, MarkPlace> {
+  const out = new Map<number, MarkPlace>()
+  // (a text box holds blocks again; an mc:Fallback is what this reader does not take)
+  const open: string[] = []
+  let para: MarkPlace['para']
+  let k = 0
+  const upTo = (at: number) => {
+    for (; k < ats.length && ats[k] < at; k++) out.set(ats[k], { inside: open.filter((l) => l !== 'Fallback').at(-1) === 'p', para })
+  }
+  for (const m of xml.matchAll(/<!--[\s\S]*?-->|<(\/?)([\w.-]+:)?(p|txbxContent|Fallback)(?=[\s/>])[^>]*?(\/?)>/g)) {
+    if (!m[3]) continue
+    upTo(m.index)
+    if (k === ats.length) break
+    if (!m[1] && !m[4]) open.push(m[3])
+    else {
+      if (m[1]) open.pop()
+      // (`at`: its end tag, or all of an empty one)
+      if (m[3] === 'p' && !open.includes('Fallback')) para = { at: m.index, end: m.index + m[0].length, W: m[2] ?? '', self: !m[1] }
+    }
+  }
+  upTo(Infinity)
+  return out
+}
+
 /**
  * One range per thread in body XML: the first start and the last end of each root's marks stay (the replies' marks
  * join them there), every other mark goes, so do the marks of comments that are no longer there. `num` gives each
@@ -180,8 +211,13 @@ export interface FixResult {
  * for each of its comments, or a reference alone, with the file's ids: as the file has them) keeps them as they are:
  * the body is then written the same whether it was edited and set back or never touched, and the references keep
  * their look.
+ *
+ * A reference is a run: it stands in a paragraph. A thread whose range ends between blocks and that has no reference
+ * left (it was in a table since deleted) gets one at the end of the last paragraph of the range; with no paragraph left
+ * there, its marks go, as those of a thread whose text is deleted do. `hadRef`: whether the file as read has a
+ * reference with this w:id (a thread that never had one loses nothing by an edit elsewhere: its marks stay).
  */
-export function fixCommentMarks(xml: string, store: DocxComments, num: (id: string) => number): FixResult {
+export function fixCommentMarks(xml: string, store: DocxComments, num: (id: string) => number, hadRef: (n: number) => boolean): FixResult {
   /** `root`: the thread of a root's own mark; `ns`: the namespaces declared on a range mark; `own`: the comment a mark is of (a reply's too), `thread` its thread */
   type Tok = { at: number; end: number; kind: 's' | 'e' | 'r'; root?: string; W: string; ns: string; rest?: string; own?: string; thread?: string }
   const toks: Tok[] = []
@@ -225,6 +261,34 @@ export function fixCommentMarks(xml: string, store: DocxComments, num: (id: stri
   }
   const found = new Set<string>()
   for (const root of [...first.keys(), ...lastE.keys(), ...lastR.keys()]) found.add(root)
+  const noRef = [...found].filter((root) => !lastR.has(root))
+  /** the threads whose last end stands in a paragraph: their reference follows it */
+  const refAtEnd = new Set<string>()
+  if (noRef.length) {
+    const places = placesOf(xml, noRef.flatMap((root) => lastE.get(root)?.at ?? []).sort((a, b) => a - b))
+    /** the references to put in, by the paragraph that gets them */
+    const refs = new Map<NonNullable<MarkPlace['para']>, string>()
+    for (const root of noRef) {
+      const start = first.get(root)
+      const read = store.orig.get(root)
+      const end = lastE.get(root)
+      const place = end && places.get(end.at)
+      const para = place?.para
+      if (place?.inside) refAtEnd.add(root)
+      else if (start && para && para.at > start.at) refs.set(para, (refs.get(para) ?? '') + `<${para.W}r><${para.W}commentReference ${para.W}id="cm:${root}"/></${para.W}r>`)
+      else if (!read || hadRef(read.num)) found.delete(root)
+    }
+    if (refs.size) {
+      let out = ''
+      let pos = 0
+      for (const [p, runs] of [...refs].sort(([a], [b]) => a.at - b.at)) {
+        const tag = xml.slice(p.at, p.end)
+        out += xml.slice(pos, p.at) + (p.self ? `${tag.replace(/\s*\/>$/, '>')}${runs}</${p.W}p>` : runs + tag)
+        pos = p.end
+      }
+      return fixCommentMarks(out + xml.slice(pos), store, num, hadRef)
+    }
+  }
   // replies after their root, oldest first
   const thread = new Map<string, string[]>()
   for (const t of store.threads()) if (found.has(t.root.id)) thread.set(t.root.id, [t.root.id, ...t.replies.map((r) => r.id)])
@@ -262,7 +326,7 @@ export function fixCommentMarks(xml: string, store: DocxComments, num: (id: stri
     if (t.kind === 'e' && lastE.get(t.root) === t) {
       out.push(ids.map((id) => `<${W}commentRangeEnd${ns} ${W}id="${num(id)}"/>`).join(''))
       // no reference anywhere: it follows the end
-      if (!lastR.has(t.root)) out.push(ids.map((id) => refRun(W, num(id), ns)).join(''))
+      if (refAtEnd.has(t.root)) out.push(ids.map((id) => refRun(W, num(id), ns)).join(''))
     }
     if (t.kind === 'r' && lastR.get(t.root) === t) out.push(ids.map((id) => refRun(W, num(id))).join(''))
   }
