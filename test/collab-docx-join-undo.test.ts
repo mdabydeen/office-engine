@@ -240,24 +240,66 @@ describe('collab docx: joins made at the same time, undone', () => {
       })
     })
 
-  test('lines pasted before the join, the other join on its way behind an edit of theirs: they are not lost', async () => {
+  // (what the texts show of a change fits more than one place, or less than was replaced: which of two equal texts is the
+  // one that was there cannot be told from them)
+  const alike: [string, (a: Copy) => void, string[]][] = [
+    ['pasted before the same text', (a) => opInsertRuns(a.ed, at(1, 2), [line('ta'), line('two')]), ['Beta', 'twota']],
+    ['pasted over the same text', (a) => opInsertRuns(a.ed, at(1, 2, 1, 4), [line('ta'), line('two')]), ['Beta', 'two']],
+    ['pasted after the same text, which is deleted then', (a) => {
+      opInsertRuns(a.ed, at(1, 4), [line('ta'), line('two')])
+      opDelete(a.ed, at(1, 2, 1, 4))
+    }, ['Beta', 'two']],
+  ]
+  for (const [name, ann, text] of alike)
+    test(`"ta" ${name}: the undo has it, the other join is left`, async () => {
+      await pair(FOUR, async (a, b) => {
+        await race(a, b, () => (ann(a), opBackspace(a.ed, at(1, 0))), () => opDelete(b.ed, at(1, 1, 2, 1)))
+        const both = [`Alpha${text[0]}`, ...text.slice(1), 'Bamma', 'End']
+        const back = ['Alpha', ...text, 'Bamma', 'End']
+        await same([a, b], both)
+        for (const [step, said] of [['a', back], ['A', both], ['a', back]] as const) {
+          await follow(a, b, step)
+          await same([a, b], said)
+        }
+      })
+    })
+
+  test('typed text undone after the join: the same characters in the paragraph the other joined stay', async () => {
     await pair(FOUR, async (a, b) => {
-      // Bob's join waits for his typing to come back: when it is sent it says it was made after Ann's paste, which it was not
-      b.wire.ms = 40
-      opInsert(b.ed, at(3, 3), '?')
-      await sleep(5)
-      opDelete(b.ed, at(1, 1, 2, 1))
-      opInsertRuns(a.ed, at(1, 4), [line('m'), line('two')])
-      await sleep(60)
-      expect(said(a.st.blocks)).toEqual(['Alpha', 'Betam', 'two', 'Gamma', 'End?'])
-      opBackspace(a.ed, at(1, 0))
-      await settle([a, b])
-      b.wire.ms = 1
-      await same([a, b], ['AlphaBetam', 'two', 'Bamma', 'End?'])
-      await follow(a, b, 'a')
-      await same([a, b], ['Alpha', 'Betam', 'two', 'Bamma', 'End?'])
+      const ann = () => {
+        opInsertRuns(a.ed, at(1, 0), [line('x'), line('two')])
+        opInsert(a.ed, at(1, 1), 'amma')
+        opBackspace(a.ed, at(1, 0))
+      }
+      await race(a, b, ann, () => opDelete(b.ed, at(1, 0, 2, 0)))
+      // (the typing is in the other's paragraph too, at the place it had: which `amma` it is there cannot be told)
+      for (const step of 'aa') {
+        await follow(a, b, step)
+        await same([a, b], ['Alpha', 'xamma', 'twoBeta', 'ammaGamma', 'End'])
+      }
     })
   })
+
+  // (the second: what the other's join says it found in the paragraph is what stands there, and is not that)
+  for (const [o, text, first, after] of [[4, 'm', 'Betam', 'two'], [2, 'ta', 'Beta', 'twota']] as const)
+    test(`"${text}" and a line pasted at ${o} before the join, the other join on its way behind an edit of theirs: they are not lost`, async () => {
+      await pair(FOUR, async (a, b) => {
+        // Bob's join waits for his typing to come back: when it is sent it says it was made after Ann's paste, which it was not
+        b.wire.ms = 40
+        opInsert(b.ed, at(3, 3), '?')
+        await sleep(5)
+        opDelete(b.ed, at(1, 1, 2, 1))
+        opInsertRuns(a.ed, at(1, o), [line(text), line('two')])
+        await sleep(60)
+        expect(said(a.st.blocks)).toEqual(['Alpha', first, after, 'Gamma', 'End?'])
+        opBackspace(a.ed, at(1, 0))
+        await settle([a, b])
+        b.wire.ms = 1
+        await same([a, b], ['Alpha' + first, after, 'Bamma', 'End?'])
+        await follow(a, b, 'a')
+        await same([a, b], ['Alpha', first, after, 'Bamma', 'End?'])
+      })
+    })
 
   test('the other join left the paragraph as it was: redo goes back to what was there before the undo, not further', async () => {
     await pair(FOUR, async (a, b) => {

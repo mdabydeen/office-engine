@@ -55,11 +55,11 @@ export interface Adapter<Op> {
   /** whether remote ops interact with pending local ones (default: true → rebase) */
   conflicts?(pending: Op[], remote: Op[]): boolean
   /**
-   * `ops`, a batch of another client as it is about to be applied, were made without having seen `prior`, the ops of
-   * others sequenced before them (they are transformed against them already). `late`: the batch was sent as soon as the
-   * client's one before was sequenced, its ops may have been made before that: without having seen what came just before
+   * `ops`, a batch of another client as it is about to be applied, were sent (`sent`) without having seen `prior`, the
+   * ops of others sequenced before them (`ops` are transformed against them already; an op this left nothing of is in
+   * neither)
    */
-  merged?(ops: Op[], prior: Op[], late: boolean): void
+  merged?(ops: Op[], prior: Op[], sent: Op[]): void
   /** after a remote batch / rebase was applied (views refresh here) */
   settled?(): void
   /**
@@ -510,21 +510,20 @@ export class CollabSession<Op = unknown> {
   /** batch ops transformed against the concurrent batches sequenced before it */
   private canonical(b: Batch): Op[] | null {
     // (a batch of a hub that does not check what it relays: no list of ops is no ops)
-    let ops = (Array.isArray(b.ops) ? (b.ops as Op[]) : []).map((o) => o as Op | null)
+    const sent = Array.isArray(b.ops) ? (b.ops as Op[]) : []
+    let ops = sent.map((o) => o as Op | null)
     if (b.base < b.seq - 1 && (this.log[0]?.seq ?? Infinity) > b.base + 1 && this.rev > b.base) {
       this.fail('Operation is too old to merge; reopen the document')
       return null
     }
     const prior: Op[] = []
-    let late = false
     for (const e of this.log) {
-      if (e.seq === b.base) late = e.site === b.site
       if (e.seq <= b.base || e.site === b.site) continue
       ops = this.over(ops, e.ops)
       prior.push(...e.ops)
     }
     const out = ops.filter(notNull)
-    if (prior.length) this.adapter.merged?.(out, prior, late)
+    if (prior.length) this.adapter.merged?.(out, prior, sent.filter((_, i) => ops[i] !== null))
     return out
   }
 

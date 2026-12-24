@@ -16,6 +16,8 @@ export interface ReplaceOpts {
   label?: string
   /** rebuild paragraph DOM (after IME composition mutated it) */
   remount?: boolean
+  /** how many characters at the start of the first paragraph and at the end of the last one the edit did not touch */
+  keep?: [head: number, tail: number]
 }
 
 export interface RichHost<P extends RichPara = RichPara> {
@@ -138,7 +140,7 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
   if (lines.length === 1) {
     const ins = fill(lines[0])
     const runs = normalize([...left, ...ins, ...right])
-    host.replace(plan.pas, [host.withRuns(p, runs)], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts })
+    host.replace(plan.pas, [host.withRuns(p, runs)], caret({ pa: plan.at.pa, o: o + plen(ins) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
     return
   }
   const out: RichPara[] = []
@@ -152,7 +154,7 @@ export function opInsertRuns(host: RichHost, sel: Sel, lines: RRun[][], opts: Re
     cur = props?.[i] ? props[i](b0) : b0
   }
   out.push(cur)
-  host.replace(plan.pas, out, caret({ pa: shiftPa(plan.at.pa, out.length - 1), o: plen(fill(lines[lines.length - 1])) }), { label: 'paste', ...opts })
+  host.replace(plan.pas, out, caret({ pa: shiftPa(plan.at.pa, out.length - 1), o: plen(fill(lines[lines.length - 1])) }), { label: 'paste', ...opts, keep: [o, plen(right)] })
 }
 
 export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts) {
@@ -167,7 +169,7 @@ export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceO
     // (a code block keeps pasted lines as its own)
     const t = lines.length > 1 ? lines.join('\n') : text
     const runs = insertText(p.runs, o, t, style, host.defaultRun?.(p))
-    host.replace(plan.pas, [host.withRuns(p, runs)], caret({ pa: plan.at.pa, o: o + t.length }), { label: 'type', ...opts })
+    host.replace(plan.pas, [host.withRuns(p, runs)], caret({ pa: plan.at.pa, o: o + t.length }), { label: 'type', ...opts, keep: [o, plen(p.runs) - o] })
     return
   }
   const base = (style ? { ...(runAt(p.runs, o) ?? host.defaultRun?.(p) ?? {}), ...style } : undefined) as RRun | undefined

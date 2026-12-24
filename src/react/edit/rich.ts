@@ -121,6 +121,20 @@ export function textDiff(a: string, b: string): { at: number; del: number; ins: 
 }
 
 /**
+ * Whether a change of `a` to `b` that left only `head` characters at the start and `tail` at the end in place replaced
+ * more than the texts tell (`textDiff`, wherever among equal characters it puts the change): text was put over a
+ * selection that began or ended with the same characters, and those are not the ones that were there
+ */
+export function replacedAlike(a: string, b: string, head: number, tail: number): boolean {
+  const n = Math.min(a.length, b.length)
+  let pre = 0
+  while (pre < n && a[pre] === b[pre]) pre++
+  let suf = 0
+  while (suf < n && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++
+  return head + tail < Math.min(n, pre + suf)
+}
+
+/**
  * The change of text `from` → `to` made in `cur`, which is `from` with someone else's change in it: what `to` replaced
  * is replaced in `cur` where it stands now, their text left as it is. `at`: where the replaced text ends in the result.
  * Null when the two changes are of the same characters, or when `from` → `to` changed no text (a look only): the change

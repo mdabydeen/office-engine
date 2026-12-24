@@ -32,9 +32,14 @@ export interface DocxHost {
 export type BKey = { p: number } | { tid?: number; item?: number }
 
 export type DocxOp =
-  | { t: 'text'; pid: number; at: number; del: number; ins: Inline[] }
-  /** `base`: the text of each paragraph of `before` as the op found it, by which a concurrent edit of their text is carried into `next` */
-  | { t: 'paras'; before: number[]; next: Paragraph[]; base?: string[] }
+  /** `over`: the edit replaced more than the op says, characters by the same ones (see `replacedAlike`); only told, for `hadAllOf` */
+  | { t: 'text'; pid: number; at: number; del: number; ins: Inline[]; over?: boolean }
+  /**
+   * `base`: the text of each paragraph of `before` as the op found it, by which a concurrent edit of their text is
+   * carried into `next`. `over`: as above. `missed`: those of `before` another op wrote anew that this one was moved
+   * past, made before its author had it: that text is not in `base` and `next`. Only told too
+   */
+  | { t: 'paras'; before: number[]; next: Paragraph[]; base?: string[]; over?: boolean; missed?: number[] }
   /**
    * `set`: the paragraphs of `before` the op wrote anew (a table pasted into a paragraph leaves its first half under
    * its id): they come as `next` has them. The other paragraphs it keeps stay as each editor has them.
@@ -248,7 +253,7 @@ function through(base: string[], next: string[], gs: number, ge: number): { dels
  */
 function parasOverText(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxOp, { t: 'text' }>): DocxOp {
   const i = op.before.indexOf(prior.pid)
-  if (!op.base || i < 0 || op.before.indexOf(prior.pid, i + 1) >= 0 || op.base.length !== op.before.length || !op.next.length) return op
+  if (!op.base || i < 0 || op.before.indexOf(prior.pid, i + 1) >= 0 || op.base.length !== op.before.length || !op.next.length) return missing(op, [prior.pid])
   const texts = op.next.map((p) => runsText(p.runs as RRun[]))
   const len = op.base[i].length
   const a = Math.min(prior.at, len)
@@ -277,6 +282,13 @@ function parasOverText(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxO
   return { ...op, next, base }
 }
 
+/** `op`, moved past one that wrote the paragraphs `pids` anew: see `DocxOp.missed` */
+function missing(op: Extract<DocxOp, { t: 'paras' }>, pids: number[]): DocxOp {
+  const had = Array.isArray(op.missed) ? op.missed : []
+  const missed = uniq([...had, ...op.before.filter((pid) => pids.includes(pid))])
+  return missed.length > had.length ? { ...op, missed } : op
+}
+
 /**
  * A change of paragraphs (an Enter, a paste of lines) all of whose paragraphs a change sequenced first (`prior`: a join,
  * another change of them) took away. Nothing of them is left to change, but the paragraphs it makes are new, and what
@@ -287,7 +299,11 @@ function parasOverText(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxO
  */
 function parasOverParas(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxOp, { t: 'paras' }>): DocxOp {
   const gone = new Set(prior.before.filter((pid) => !prior.next.some((p) => p.pid === pid)))
-  if (!op.before.length || !op.before.every((pid) => gone.has(pid))) return op
+  if (!op.before.length || !op.before.every((pid) => gone.has(pid))) {
+    const texts = (ps: Paragraph[]) => ps.map((p) => runsText(p.runs as RRun[])).join(SEP)
+    // (a style or list change: the text is as it was)
+    return prior.over || prior.base?.join(SEP) !== texts(prior.next) ? missing(op, prior.before) : op
+  }
   const made = op.next.filter((p) => p.pid !== undefined && !op.before.includes(p.pid))
   const into = prior.next[prior.next.length - 1]?.pid
   if (!made.length || into === undefined) return op
@@ -373,7 +389,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   private results = new WeakMap<DocxOp, unknown>()
   private snap: { a: DPos; f: DPos; text: Map<string, string>; focused: boolean; all: boolean } | null = null
   /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
-  private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; late: boolean }>()
+  private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; sent: DocxOp[] }>()
   /** the model was changed since the last `settled` */
   private touchedModel = false
   private site = 0
@@ -617,10 +633,10 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (b.length === 1 && n.length === 1 && b[0].pid !== undefined && sameProps(b[0], n[0]) && this.locate(b[0].pid).length === 1) {
         const d = diffRuns(b[0].runs, n[0].runs)
         if (!d) return
-        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)) }, [{ t: 'paras', before: b, next: n }])
+        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)), ...(c.over ? { over: true } : {}) }, [{ t: 'paras', before: b, next: n }])
         return
       }
-      this.push({ t: 'paras', before: b.map((p) => p.pid!), next: n.map((p) => this.tag(p)), base: b.map((p) => runsText(p.runs as RRun[])) }, [{ t: 'paras', before: b, next: n }])
+      this.push({ t: 'paras', before: b.map((p) => p.pid!), next: n.map((p) => this.tag(p)), base: b.map((p) => runsText(p.runs as RRun[])), ...(c.over ? { over: true } : {}) }, [{ t: 'paras', before: b, next: n }])
       return
     }
     const w = this.wholeBlocks(c.bi, c.before, c.next)
@@ -641,6 +657,11 @@ export class DocxCollab implements Adapter<DocxOp> {
   transform(op: DocxOp, prior: DocxOp): DocxOp | null {
     if (op.t === 'paras' && prior.t === 'text') return parasOverText(op, prior)
     if (op.t === 'paras' && prior.t === 'paras') return parasOverParas(op, prior)
+    if (op.t === 'paras' && prior.t === 'blocks') {
+      // (a paragraph it only kept in place is as it was)
+      const kept = prior.before.flatMap((k) => ('p' in k && !(Array.isArray(prior.set) && prior.set.includes(k.p)) ? [k.p] : []))
+      return missing(op, pidsOf(prior.next).filter((pid) => !kept.includes(pid)))
+    }
     if (op.t !== 'text') return op
     if (prior.t === 'text' && prior.pid === op.pid) {
       const pins = plen(prior.ins as RRun[])
@@ -766,11 +787,11 @@ export class DocxCollab implements Adapter<DocxOp> {
     const put = steps.flatMap((s) => (s.next as Block[]).flatMap(pidIn)).filter((pid) => !were.has(pid))
     if (!put.length) return
     const m = this.merges.get(op)
-    for (const pid of this.ed.inHistory(put)) this.ed.cameBack(pid, !!m && hadAllOf(m.ops, m.ops.indexOf(op), m.prior, pid, m.late))
+    for (const pid of this.ed.inHistory(put)) this.ed.cameBack(pid, !!m && hadAllOf(m.sent, m.ops.indexOf(op), m.prior, pid))
   }
 
-  merged(ops: DocxOp[], prior: DocxOp[], late: boolean) {
-    const m = { ops, prior, late }
+  merged(ops: DocxOp[], prior: DocxOp[], sent: DocxOp[]) {
+    const m = { ops, prior, sent }
     for (const op of ops) if (op.t === 'paras') this.merges.set(op, m)
   }
 
