@@ -39,10 +39,9 @@ function skipDoctype(text: string, i: number): number {
   return -1
 }
 
-/** where the root element starts: after a byte order mark, processing instructions, comments and an SVG doctype; -1 when one of them does not end */
-function rootAt(text: string): number {
+/** where the root element starts: after a byte order mark, processing instructions, comments and a doctype (an SVG one unless told otherwise); -1 when one of them does not end */
+function rootAt(text: string, doctype = /<!DOCTYPE\s+svg(?=[\s[>])/iy): number {
   const space = /[\s\uFEFF]*/y
-  const doctype = /<!DOCTYPE\s+svg(?=[\s[>])/iy
   let i = 0
   for (;;) {
     space.lastIndex = i
@@ -62,7 +61,7 @@ export const isSvg = (text: string): boolean => {
 
 /** the root <svg …> tag: where its attributes are (quotes may hold ">"); the first <svg when something else comes before it */
 function rootTag(text: string): { at: number; attrs: string } | null {
-  const start = Math.max(rootAt(text), 0)
+  const start = Math.max(rootAt(text, /<!DOCTYPE\s/iy), 0)
   const m = /<svg(?=[\s/>])/i.exec(text.slice(start))
   if (!m) return null
   const at = start + m.index + 4
@@ -125,7 +124,7 @@ export function svgImage(text: string): ImportImage {
   if (!/(?:^|\s)xmlns\s*=/.test(root.attrs)) ns += ` xmlns="${SVG_NS}"`
   if (/\bxlink:/.test(text) && !/(?:^|\s)xmlns:xlink\s*=/.test(root.attrs)) ns += ` xmlns:xlink="${XLINK_NS}"`
   const svg = ns ? text.slice(0, root.at) + ns + text.slice(root.at) : text
-  const title = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(text)?.[1]
+  const title = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(text.slice(root.at))?.[1]
   const alt = title ? decodeEntities(title.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim() : ''
   return { svg, w: w ?? 300, h: h ?? 150, alt: alt || 'SVG picture' }
 }
