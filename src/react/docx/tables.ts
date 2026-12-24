@@ -80,7 +80,7 @@ export function deleteRow(t: Table, ri: number): Table | null {
 }
 
 export function insertCol(t: Table, g0: number, right: boolean, mk: NewPara): Table {
-  const { cells, nCols } = gridOf(t)
+  const { cells, nCols, at } = gridOf(t)
   const g = right ? g0 + 1 : g0
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
   const total = t.cols.reduce((a, b) => a + b, 0)
@@ -91,10 +91,10 @@ export function insertCol(t: Table, g0: number, right: boolean, mk: NewPara): Ta
       if (crossing.ri === ri) rows[ri].cells[crossing.ci] = { ...rows[ri].cells[crossing.ci], colSpan: crossing.cell.colSpan + 1 }
       return
     }
-    const covered = cells.find((c) => c.ri < ri && ri < c.ri + c.cell.rowSpan && c.g + c.cell.colSpan === g)
-    if (covered && !rowCells.length) return
     const before = rowCells.filter((c) => c.g < g).length
-    const tpl = rowCells[Math.max(0, before - 1)]?.cell ?? rowCells[0]?.cell
+    // (a row that merged cells from above cover whole has none of its own: made from the one beside the new column, or
+    // the column would have a hole in that row)
+    const tpl = (rowCells[Math.max(0, before - 1)] ?? at(ri, g - 1) ?? at(ri, g))?.cell
     if (tpl) rows[ri].cells.splice(before, 0, blankCell(tpl, mk))
   })
   const cols = [...(t.cols.length ? t.cols : new Array(nCols).fill(total / Math.max(1, nCols)))]

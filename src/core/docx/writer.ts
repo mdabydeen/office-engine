@@ -1397,8 +1397,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
   }
   const grid = `<${W}tblGrid>${spec.cols.map((w) => `<${W}gridCol ${W}w="${Math.round(w * 20)}"/>`).join('')}</${W}tblGrid>`
   const firstTcPr = rows.length ? kidOf(rawCells(rows[0])[0], 'tcPr') : undefined
-  const nCols = spec.cols.length
-  const cont: ({ left: number; span: number; src?: [number, number]; cell?: CellSpec } | undefined)[] = []
+  // the merged cells by the column they start at, `end` the row after their last one
+  const cont: ({ end: number; span: number; cell: CellSpec } | undefined)[] = []
   let out = `<${W}tbl${orig?.a ?? ''}>${serialize(tblPr)}${grid}`
   const tcPrFor = (src: [number, number] | undefined, g: number, span: number, vm?: 'restart' | 'continue', shd?: string, cell?: CellSpec) => {
     const tpl = src ? kidOf(rawCells(rows[src[0]] ?? ({ c: [] } as unknown as RNode))[src[1]], 'tcPr') : undefined
@@ -1406,7 +1406,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
     pr.q = W + 'tcPr'
     removeKids(pr, (l) => l === 'gridSpan' || l === 'vMerge' || l === 'hMerge')
     const w = spec.cols.slice(g, g + span).reduce((a, b) => a + b, 0)
-    setOrdered(pr, el(W + 'tcW', { [W + 'w']: String(Math.round(w * 20)), [W + 'type']: 'dxa' }), 'tcW', TCPR_ORDER)
+    // (a cell past the last column of the grid keeps the width it has)
+    if (g < spec.cols.length) setOrdered(pr, el(W + 'tcW', { [W + 'w']: String(Math.round(w * 20)), [W + 'type']: 'dxa' }), 'tcW', TCPR_ORDER)
     if (span > 1) setOrdered(pr, el(W + 'gridSpan', { [val]: String(span) }), 'gridSpan', TCPR_ORDER)
     if (vm) setOrdered(pr, el(W + 'vMerge', vm === 'restart' ? { [val]: 'restart' } : {}), 'vMerge', TCPR_ORDER)
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
@@ -1418,26 +1419,34 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
     if (cell?.vAlign) setOrdered(pr, el(W + 'vAlign', { [val]: cell.vAlign === 'middle' ? 'center' : cell.vAlign }), 'vAlign', TCPR_ORDER)
     return serialize(pr)
   }
-  for (const row of spec.rows) {
+  for (const [ri, row] of spec.rows.entries()) {
     const trSrc = row.src !== undefined ? rows[row.src] : undefined
-    const trPr = kidOf(trSrc, 'trPr')
-    out += `<${W}tr${trSrc?.a ?? ''}>${trPr ? serialize(trPr) : ''}`
+    let trPr = kidOf(trSrc, 'trPr')
+    let tcs = ''
     let g = 0
     let k = 0
-    const cells: CellSpec[] = row.cells
-    while (g < nCols && (k < cells.length || cont[g])) {
+    // every cell of the row is written, also past the grid's last column (a file's grid may have fewer than its rows)
+    for (;;) {
       const c = cont[g]
-      if (c && c.left > 0) {
+      if (c && ri < c.end) {
         // the merged cell's properties (Word draws its sides and bottom from the continuation cells)
-        out += `<${W}tc>${tcPrFor(c.src, g, c.span, 'continue', c.cell?.shd, c.cell)}<${W}p/></${W}tc>`
-        c.left--
-        if (!c.left) cont[g] = undefined
+        tcs += `<${W}tc>${tcPrFor(c.cell.src, g, c.span, 'continue', c.cell.shd, c.cell)}<${W}p/></${W}tc>`
         g += c.span
         continue
       }
-      const cell = cells[k++]
-      if (!cell) break
-      const span = Math.max(1, Math.min(cell.colSpan, nCols - g))
+      const cell = row.cells[k++]
+      if (!cell) {
+        // a hole in the grid before a merged cell that goes on in this row: filled with an empty cell like that one, or
+        // the merged cell would end here
+        const next = cont.find((x, at) => at > g && x && ri < x.end)
+        if (!next) break
+        tcs += `<${W}tc>${tcPrFor(next.cell.src, g, 1, undefined, next.cell.shd, next.cell)}<${W}p/></${W}tc>`
+        // (the columns the row left out before its first cell are written now)
+        if (trPr) removeKids((trPr = clone(trPr)), (l) => l === 'gridBefore' || l === 'wBefore')
+        g++
+        continue
+      }
+      const span = Math.max(1, cell.colSpan)
       let content = ''
       // the tables of the file the cell holds, copied where they stand between its paragraphs
       const kept = (at: number, last = false) => {
@@ -1458,11 +1467,11 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: { spec: ParaS
       const after = kept(cell.paras.length, true)
       // (a cell ends with a paragraph: Word does not open a file where one ends with a table)
       if (after) content += `${after}<${W}p/>`
-      out += `<${W}tc>${tcPrFor(cell.src, g, span, cell.rowSpan > 1 ? 'restart' : undefined, cell.shd, cell)}${content || `<${W}p/>`}</${W}tc>`
-      if (cell.rowSpan > 1) cont[g] = { left: cell.rowSpan - 1, span, src: cell.src, cell }
+      tcs += `<${W}tc>${tcPrFor(cell.src, g, span, cell.rowSpan > 1 ? 'restart' : undefined, cell.shd, cell)}${content || `<${W}p/>`}</${W}tc>`
+      if (cell.rowSpan > 1) cont[g] = { end: ri + cell.rowSpan, span, cell }
       g += span
     }
-    out += `</${W}tr>`
+    out += `<${W}tr${trSrc?.a ?? ''}>${trPr ? serialize(trPr) : ''}${tcs}</${W}tr>`
   }
   return out + `</${W}tbl>`
 }
