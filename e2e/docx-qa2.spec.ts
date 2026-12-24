@@ -1,7 +1,7 @@
 /** QA round 2 regressions of the Word editor (N2-0xx, P3-034): typing, lists, links, clipboard, tables, find, print */
 import { describe, expect, test } from 'bun:test'
 import type { Block, Paragraph, Table } from '../src/core/docx/types'
-import { docxBlocks, docxParas, paraText, PNG, runsOf, useBrowser, viewer, type Viewer } from './harness'
+import { docxBlocks, docxParas, paraText, PNG, runsOf, testTime, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
 
@@ -270,29 +270,49 @@ describe('QA 2: table, find, print', () => {
     expect(texts(bs)).toContain('After')
   })
 
-  test('Tab and ArrowRight in a table hold when the edit before them is drawn after them', async () => {
+  /** a letter and a key in the same task: the key comes before the view has drawn the letter, whatever the machine */
+  const typeThen = (v: Viewer, data: string, init: { key: string; ctrlKey?: boolean }) =>
+    v.page.evaluate(
+      ([data, init]) => {
+        const root = document.querySelector('.de-pages')!
+        root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true, composed: true }))
+        root.dispatchEvent(new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true, composed: true }))
+      },
+      [data, init] as const,
+    )
+
+  test('Tab and ArrowRight in a table hold when the letter typed before them is drawn after them', async () => {
     const v = await blank()
     await v.btn('Insert table').click()
     await v.page.locator('.de-gridpick button').nth(8 + 1).click()
     await v.page.waitForFunction(() => document.querySelectorAll('.de-pages td').length === 4)
-    // the key comes in the same task as the letter, before the view is drawn again; the next letter after that
-    await v.page.evaluate(async () => {
-      const root = document.querySelector('.de-pages')!
-      const type = (data: string) => root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data, bubbles: true, cancelable: true, composed: true }))
-      const press = (key: string) => root.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, composed: true }))
-      for (const [c, key] of [['a', 'Tab'], ['b', 'Tab'], ['c', 'Tab'], ['d', 'ArrowRight']]) {
-        type(c)
-        press(key)
-        while (!root.textContent!.includes(c)) await new Promise((r) => setTimeout(r, 5))
-        await new Promise((r) => setTimeout(r, 100))
-      }
-      type('After')
-    })
+    for (const [k, c] of ['a', 'b', 'c', 'd'].entries()) {
+      await typeThen(v, c, { key: c === 'd' ? 'ArrowRight' : 'Tab' })
+      // drawn, and the worker's answer to it too
+      await v.page.waitForFunction(([k, c]) => document.querySelectorAll('.de-pages td')[k as number]?.textContent === c, [k, c] as const, { timeout: testTime(5000) })
+      await v.page.waitForTimeout(100)
+    }
+    await v.page.keyboard.insertText('After')
     await v.page.waitForTimeout(300)
     const bs = await saved(v)
     const t = bs.find((b): b is Table => b.t === 'tbl')!
     expect(t.rows.map((r) => r.cells.map((c) => c.blocks.map((b) => (b.t === 'p' ? paraText(b) : '')).join('')))).toEqual([['a', 'b'], ['c', 'd']])
     expect(texts(bs)).toContain('After')
+    expect(v.errors).toEqual([])
+  })
+
+  test('select all holds when the letter typed before it is drawn after it', async () => {
+    const v = await blank()
+    await v.page.keyboard.insertText('One')
+    await v.page.keyboard.press('Enter')
+    await v.page.keyboard.insertText('Two')
+    await v.page.waitForTimeout(200)
+    await typeThen(v, '!', { key: 'a', ctrlKey: true })
+    await v.page.waitForFunction(() => document.querySelector('.de-pages')!.textContent!.includes('Two!'), null, { timeout: testTime(5000) })
+    await v.page.waitForTimeout(100)
+    await v.page.keyboard.insertText('Z')
+    await v.page.waitForTimeout(300)
+    expect(texts(await saved(v)).join('')).toBe('Z')
     expect(v.errors).toEqual([])
   })
 

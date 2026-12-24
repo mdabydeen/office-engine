@@ -1128,9 +1128,9 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * The caret was moved while the view was yet to draw an edit (or the worker's answer to one): once drawn, the caret
-   * goes to where it was moved, not back to where the edit left it.
+   * goes to where it was moved, not back to where the edit left it. null: a select-all, put back by `repair`.
    */
-  moved(sel: Sel) {
+  moved(sel: Sel | null) {
     if (!this.pendSel) return
     this.pendingSel = sel
     this.pendingNoRefocus = false
@@ -1150,15 +1150,19 @@ export class DocxEditor implements RichHost<Paragraph> {
       const [bi, ri, ci] = sel.f.pa.split('.').map(Number)
       const t = this.st.blocks[bi] as Table
       const cells = t.rows.flatMap((r, i) => r.cells.map((_, j) => [i, j] as [number, number]))
-      const k = cells.findIndex(([i, j]) => i === ri && j === ci) + (shift ? -1 : 1)
-      if (k >= cells.length && !shift) {
+      // the first paragraph of a cell that takes text (a cell may start with a table, or hold nothing to type in)
+      const target = ([i, j]: [number, number]) => t.rows[i].cells[j].blocks.map((_, b) => `${bi}.${i}.${j}.${b}`).find((pa) => this.para(pa))
+      const step = shift ? -1 : 1
+      let k = cells.findIndex(([i, j]) => i === ri && j === ci) + step
+      while (cells[k] && !target(cells[k])) k += step
+      if (k >= cells.length) {
         this.tableOp('rowBelow')
         return true
       }
-      const [nr, nc] = cells[Math.max(0, k)]
-      const pa = `${bi}.${nr}.${nc}.0`
-      const p = this.para(pa)
-      this.moveTo({ a: { pa, o: 0 }, f: { pa, o: p ? plen(p.runs as RRun[]) : 0 } })
+      // (Shift+Tab in the first cell selects its text)
+      const pa = target(cells[k] ?? [ri, ci])
+      const p = pa && this.para(pa)
+      if (p) this.moveTo({ a: { pa, o: 0 }, f: { pa, o: plen(p.runs as RRun[]) } })
       return true
     }
     const p = this.para(sel.a.pa)
