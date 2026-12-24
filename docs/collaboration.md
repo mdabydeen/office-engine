@@ -47,6 +47,7 @@ Saving an edit never rewrites the document:
 - Every `SNAPSHOT_EVERY` batches, and when the last editor leaves, the server replays the new batches onto the latest snapshot (`compact`, on a worker thread) and stores the result as the next snapshot. That is the only time the document file is written again. A DOCX snapshot also stores its `init` (see [DOCX snapshots](#docx-snapshots)).
 - Snapshots and the op log together are the version history: the document at any `seq` is the nearest older snapshot plus the batches up to `seq`. Each batch records its `time` and `user`.
 - Downloading needs no server work: the browser exports the document it already holds.
+- A room's file should have no password. Everyone who opens a [protected file](api.md#password-protected-files) in a room is asked for it, and the edits are shared, but the server has no password: it cannot take snapshots, build a version or settle copies that differ (`compact` needs the document open), and the edits it stores are not encrypted. Save the file without its password first (the viewer does) and upload that.
 
 `RoomStore` works on any key → bytes store (`BlobStore`: `get` / `put` / `list` / `delete`):
 
