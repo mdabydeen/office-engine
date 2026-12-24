@@ -12,6 +12,7 @@ import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
 import { rebuildZip } from '../src/core/zipwrite'
 import { wordDocx } from './comments-builder'
+import { idsTwice } from './collab-fuzz-docx'
 import { genParagraph } from '../src/core/docx/writer'
 import { paraSpec } from '../src/core/docx/spec'
 import type { DocxDocument } from '../src/core/docx/parser'
@@ -290,6 +291,7 @@ describe('collab docx', () => {
         if (rand() < 0.5) await sleep(Math.floor(rand() * 4))
       }
       await settle([a.collab, b.collab])
+      for (const x of [a, b]) expect(idsTwice(x.st.blocks)).toEqual([])
       // pid + text (the style id on a model paragraph is display state: compared on the saved files)
       const ta = text(a.st.blocks).map((x) => x.replace(/\|[^|]*\|/, '||'))
       const tb = text(b.st.blocks).map((x) => x.replace(/\|[^|]*\|/, '||'))
