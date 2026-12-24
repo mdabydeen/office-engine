@@ -3,7 +3,7 @@
  * operations report equal fingerprints and keep working; a copy changed behind the room's back is told it went out of
  * step and stops, the others carry on.
  */
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 import { CollabHub } from '../src/collab/hub'
 import { compact, startCollab, type Collab } from '../src/collab'
 import { MemoryTransport } from '../src/collab/transport'
@@ -203,16 +203,24 @@ describe('collab: divergence check through the engine', () => {
 describe('collab: every copy converts the upload itself', () => {
   test.each(['ppt', 'odp'])('%s: conversions in one process, one after the other and at once, have one fingerprint', async (ext) => {
     // (a server without workers converts the files of all its rooms in one process)
+    const bytes = await Bun.file(S(`sample.${ext}`)).bytes()
     const digest = async () => {
-      const client = await DocumentClient.open(Bun.file(S(`sample.${ext}`)) as unknown as Blob, { worker: false })
+      const client = await DocumentClient.open(bytes, { worker: false })
       try {
         return await client.call('collab.digest')
       } finally {
         client.destroy()
       }
     }
-    const first = await digest()
-    expect(await digest()).toBe(first)
-    expect(await Promise.all([digest(), digest(), digest()])).toEqual([first, first, first])
+    // (an automatic date is the day's: not one that changes between two conversions)
+    setSystemTime(new Date(2026, 0, 15, 12))
+    try {
+      const first = await digest()
+      expect(first).toMatch(/^[0-9a-f]{16}$/)
+      expect(await digest()).toBe(first)
+      expect(await Promise.all([digest(), digest(), digest()])).toEqual([first, first, first])
+    } finally {
+      setSystemTime()
+    }
   })
 })
