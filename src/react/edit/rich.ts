@@ -121,6 +121,20 @@ export function textDiff(a: string, b: string): { at: number; del: number; ins: 
 }
 
 /**
+ * Whether a change of `a` to `b` that left only `head` characters at the start and `tail` at the end in place replaced
+ * more than the texts tell (`textDiff`, wherever among equal characters it puts the change): text was put over a
+ * selection that began or ended with the same characters, and those are not the ones that were there
+ */
+export function replacedAlike(a: string, b: string, head: number, tail: number): boolean {
+  const n = Math.min(a.length, b.length)
+  let pre = 0
+  while (pre < n && a[pre] === b[pre]) pre++
+  let suf = 0
+  while (suf < n && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++
+  return head + tail < Math.min(n, pre + suf)
+}
+
+/**
  * The change of text `from` → `to` made in `cur`, which is `from` with someone else's change in it: what `to` replaced
  * is replaced in `cur` where it stands now, their text left as it is. `at`: where the replaced text ends in the result.
  * Null when the two changes are of the same characters, or when `from` → `to` changed no text (a look only): the change
@@ -183,6 +197,26 @@ export function insertText<R extends RRun>(runs: R[], o: number, text: string, s
   if (run.d && !Object.keys(run.d).length) delete run.d
   run = withMarks(run, marksAt(runs, o))
   return normalize([...l, run, ...r])
+}
+
+/** which characters of `was` are still in `now`, a later state of it: not one that may be what went (of equal ones, any of them) */
+export function stillIn(was: string, now: string): boolean[] {
+  const d = textDiff(was, now)
+  let from = d ? d.at : was.length
+  if (d && d.del && !d.ins) while (from > 0 && was[from - 1] === was[from - 1 + d.del]) from--
+  return Array.from({ length: was.length }, (_, i) => !d || i < from || i >= d.at + d.del)
+}
+
+/**
+ * Where the `del` characters at `at` of `base` are in `cur`, `base` with someone else's change in it; undefined: that is
+ * of them too. (An `x` put in next to an `x` may be either of the two: the one before them, when that is possible.)
+ */
+export function placeAfter(base: string, cur: string, at: number, del: number): number | undefined {
+  const theirs = textDiff(base, cur)
+  if (!theirs) return at
+  if (!theirs.del && theirs.at < at + del) while (theirs.at > at && cur[theirs.at - 1] === cur[theirs.at + theirs.ins - 1]) theirs.at--
+  if (theirs.at + theirs.del <= at) return at - theirs.del + theirs.ins
+  return theirs.at >= at + del ? at : undefined
 }
 
 export function deleteRange<R extends RRun>(runs: R[], a: number, b: number): R[] {

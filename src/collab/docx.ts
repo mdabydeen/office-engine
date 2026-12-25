@@ -14,6 +14,7 @@ import type { Block, HFSetResult, Inline, PageSetResult, Paragraph, StyleInfo } 
 import type { DocumentClient } from '../core/worker/client'
 import type { Methods } from '../core/worker/protocol'
 import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
+import { hadOf } from './docx-brought'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { notElsewhere } from '../react/docx/tables'
 import { normalize, plen, runsText, splitRuns, textDiff, type Pos, type RRun, type Sel } from '../react/edit/rich'
@@ -31,9 +32,14 @@ export interface DocxHost {
 export type BKey = { p: number } | { tid?: number; item?: number }
 
 export type DocxOp =
-  | { t: 'text'; pid: number; at: number; del: number; ins: Inline[] }
-  /** `base`: the text of each paragraph of `before` as the op found it, by which a concurrent edit of their text is carried into `next` */
-  | { t: 'paras'; before: number[]; next: Paragraph[]; base?: string[] }
+  /** `over`: the edit replaced more than the op says, characters by the same ones (see `replacedAlike`); only told, for `hadOf` */
+  | { t: 'text'; pid: number; at: number; del: number; ins: Inline[]; over?: boolean }
+  /**
+   * `base`: the text of each paragraph of `before` as the op found it, by which a concurrent edit of their text is
+   * carried into `next`. `over`: as above. `missed`: those of `before` another op wrote anew that this one was moved
+   * past, made before its author had it: that text is not in `base` and `next`. Only told too
+   */
+  | { t: 'paras'; before: number[]; next: Paragraph[]; base?: string[]; over?: boolean; missed?: number[] }
   /**
    * `set`: the paragraphs of `before` the op wrote anew (a table pasted into a paragraph leaves its first half under
    * its id): they come as `next` has them. The other paragraphs it keeps stay as each editor has them.
@@ -247,7 +253,7 @@ function through(base: string[], next: string[], gs: number, ge: number): { dels
  */
 function parasOverText(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxOp, { t: 'text' }>): DocxOp {
   const i = op.before.indexOf(prior.pid)
-  if (!op.base || i < 0 || op.before.indexOf(prior.pid, i + 1) >= 0 || op.base.length !== op.before.length || !op.next.length) return op
+  if (!op.base || i < 0 || op.before.indexOf(prior.pid, i + 1) >= 0 || op.base.length !== op.before.length || !op.next.length) return missing(op, [prior.pid])
   const texts = op.next.map((p) => runsText(p.runs as RRun[]))
   const len = op.base[i].length
   const a = Math.min(prior.at, len)
@@ -276,6 +282,13 @@ function parasOverText(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxO
   return { ...op, next, base }
 }
 
+/** `op`, moved past one that wrote the paragraphs `pids` anew: see `DocxOp.missed` */
+function missing(op: Extract<DocxOp, { t: 'paras' }>, pids: number[]): DocxOp {
+  const had = Array.isArray(op.missed) ? op.missed : []
+  const missed = uniq([...had, ...op.before.filter((pid) => pids.includes(pid))])
+  return missed.length > had.length ? { ...op, missed } : op
+}
+
 /**
  * A change of paragraphs (an Enter, a paste of lines) all of whose paragraphs a change sequenced first (`prior`: a join,
  * another change of them) took away. Nothing of them is left to change, but the paragraphs it makes are new, and what
@@ -286,7 +299,11 @@ function parasOverText(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxO
  */
 function parasOverParas(op: Extract<DocxOp, { t: 'paras' }>, prior: Extract<DocxOp, { t: 'paras' }>): DocxOp {
   const gone = new Set(prior.before.filter((pid) => !prior.next.some((p) => p.pid === pid)))
-  if (!op.before.length || !op.before.every((pid) => gone.has(pid))) return op
+  if (!op.before.length || !op.before.every((pid) => gone.has(pid))) {
+    const texts = (ps: Paragraph[]) => ps.map((p) => runsText(p.runs as RRun[])).join(SEP)
+    // (a style or list change: the text is as it was)
+    return prior.over || prior.base?.join(SEP) !== texts(prior.next) ? missing(op, prior.before) : op
+  }
   const made = op.next.filter((p) => p.pid !== undefined && !op.before.includes(p.pid))
   const into = prior.next[prior.next.length - 1]?.pid
   if (!made.length || into === undefined) return op
@@ -314,6 +331,20 @@ function textOverParas(op: Extract<DocxOp, { t: 'text' }>, prior: Extract<DocxOp
   const first = dels.find(([x]) => x === at)
   const del = first ? Math.min(first[1] - first[0], texts[j].length - o) : 0
   return { ...op, pid, at: o, del }
+}
+
+/** the text of paragraph `pid` as a change of paragraphs found it (its page-break parts as lines); undefined: not in it */
+function foundIn(op: Extract<DocxOp, { t: 'paras' }>, pid: number): string | undefined {
+  const parts = op.base?.filter((_, i) => op.before[i] === pid)
+  return parts?.length ? parts.join(SEP) : undefined
+}
+
+/** the join of paragraphs an op is, for the editor's history: those that went, and the one that took them in with its text before */
+function joinOf(op: DocxOp): { gone: number[]; pid: number; text: string } | undefined {
+  if (op.t !== 'paras') return undefined
+  const kept = uniq(op.next.map((p) => p.pid!))
+  const text = kept.length === 1 ? foundIn(op, kept[0]) : undefined
+  return text === undefined ? undefined : { gone: uniq(op.before).filter((pid) => pid !== kept[0]), pid: kept[0], text }
 }
 
 /** `x` (a position in the text before `prior` replaced [at, at+del) by `ins` chars) after it */
@@ -357,6 +388,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   private resKey = new Map<string, string>()
   private results = new WeakMap<DocxOp, unknown>()
   private snap: { a: DPos; f: DPos; text: Map<string, string>; focused: boolean; all: boolean } | null = null
+  /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
+  private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; sent: DocxOp[] }>()
   /** the model was changed since the last `settled` */
   private touchedModel = false
   private site = 0
@@ -600,10 +633,10 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (b.length === 1 && n.length === 1 && b[0].pid !== undefined && sameProps(b[0], n[0]) && this.locate(b[0].pid).length === 1) {
         const d = diffRuns(b[0].runs, n[0].runs)
         if (!d) return
-        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)) }, [{ t: 'paras', before: b, next: n }])
+        this.push({ t: 'text', pid: b[0].pid, at: d.at, del: d.del, ins: d.ins.map((r) => this.tag(r)), ...(c.over ? { over: true } : {}) }, [{ t: 'paras', before: b, next: n }])
         return
       }
-      this.push({ t: 'paras', before: b.map((p) => p.pid!), next: n.map((p) => this.tag(p)), base: b.map((p) => runsText(p.runs as RRun[])) }, [{ t: 'paras', before: b, next: n }])
+      this.push({ t: 'paras', before: b.map((p) => p.pid!), next: n.map((p) => this.tag(p)), base: b.map((p) => runsText(p.runs as RRun[])), ...(c.over ? { over: true } : {}) }, [{ t: 'paras', before: b, next: n }])
       return
     }
     const w = this.wholeBlocks(c.bi, c.before, c.next)
@@ -624,6 +657,11 @@ export class DocxCollab implements Adapter<DocxOp> {
   transform(op: DocxOp, prior: DocxOp): DocxOp | null {
     if (op.t === 'paras' && prior.t === 'text') return parasOverText(op, prior)
     if (op.t === 'paras' && prior.t === 'paras') return parasOverParas(op, prior)
+    if (op.t === 'paras' && prior.t === 'blocks') {
+      // (a paragraph it only kept in place is as it was)
+      const kept = prior.before.flatMap((k) => ('p' in k && !(Array.isArray(prior.set) && prior.set.includes(k.p)) ? [k.p] : []))
+      return missing(op, pidsOf(prior.next).filter((pid) => !kept.includes(pid)))
+    }
     if (op.t !== 'text') return op
     if (prior.t === 'text' && prior.pid === op.pid) {
       const pins = plen(prior.ins as RRun[])
@@ -729,12 +767,45 @@ export class DocxCollab implements Adapter<DocxOp> {
       const undo = this.run(op)
       // the editor's own undo steps of these paragraphs keep what the collaborator did in them
       if (kind === 'remote' && undo) {
-        this.ed.remoteEdit(undo.flatMap((s) => (s.t === 'paras' ? [...s.before, ...s.next].flatMap((p) => (p.pid !== undefined ? [p.pid] : [])) : [])))
+        this.ed.remoteEdit(undo.flatMap((s) => (s.t === 'paras' ? [...s.before, ...s.next].flatMap((p) => (p.pid !== undefined ? [p.pid] : [])) : [])), joinOf(op))
+        this.brought(op, undo)
       }
       return { undo }
     } finally {
+      this.merges.delete(op)
       this.suppress--
     }
+  }
+
+  /**
+   * The paragraphs a collaborator's op took away, and those it put here that were not here, told to the editor for the
+   * steps of its history that have them: one made at the same time took them away (what the op had of their text: see
+   * `hadOf`), or an earlier one of theirs that they take back.
+   */
+  private brought(op: DocxOp, steps: Step[]) {
+    const texts = (side: 'before' | 'next') => {
+      const out = new Map<number, string>()
+      for (const s of steps)
+        for (const b of s[side] as Block[]) {
+          if (b.t !== 'p' || b.pid === undefined) continue
+          const t = out.get(b.pid)
+          out.set(b.pid, (t === undefined ? '' : t + SEP) + runsText(b.runs as RRun[]))
+        }
+      return out
+    }
+    const were = texts('before')
+    const now = texts('next')
+    const put = [...now.keys()].filter((pid) => !were.has(pid))
+    for (const pid of now.keys()) were.delete(pid)
+    if (were.size) this.ed.tookAway(were)
+    if (!put.length) return
+    const m = this.merges.get(op)
+    for (const pid of this.ed.inHistory(put)) this.ed.cameBack(pid, now.get(pid)!, m ? hadOf(m.sent, m.ops.indexOf(op), m.prior, pid) : null)
+  }
+
+  merged(ops: DocxOp[], prior: DocxOp[], sent: DocxOp[]) {
+    const m = { ops, prior, sent }
+    for (const op of ops) if (op.t === 'paras') this.merges.set(op, m)
   }
 
   /** where the paragraph at `loc` stands, for a revert that finds no paragraph next to it */
