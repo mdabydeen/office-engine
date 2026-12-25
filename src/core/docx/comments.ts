@@ -39,6 +39,8 @@ export interface DocxCommentOrig {
   text: string
   /** w14:paraId of its last paragraph */
   paraId?: string
+  /** the root of the thread it is a reply in */
+  root?: string
 }
 
 export class DocxComments extends CommentStore<DocxCommentOrig> {
@@ -50,11 +52,14 @@ export class DocxComments extends CommentStore<DocxCommentOrig> {
   rootTag?: string
   /** the parts were found in the package (paths) */
   paths: { comments?: string; ex?: string; ids?: string; ext?: string; people?: string } = {}
-  /** w:id of a comment in the body while reading → its thread root (replies mark nothing themselves) */
+  /**
+   * w:id of a comment in the body as read → its thread root (replies mark nothing themselves). As the file has it, also
+   * for a reply deleted since: a paragraph written from its model as read is kept, and must not say what was deleted then.
+   */
   rootOfNum(num: string | undefined): string | undefined {
     const id = num === undefined ? undefined : this.byNum.get(Number(num))
     if (id === undefined) return undefined
-    return this.map.get(id)?.parent ?? id
+    return this.orig.get(id)?.root ?? id
   }
 }
 
@@ -155,7 +160,7 @@ export async function readDocxComments(pkg: OpcPackage, mainPath: string, rels: 
       const up = root ? store.orig.get(root)?.paraId : undefined
       parent = up ? parentOf.get(up) : undefined
     }
-    if (root && root !== id) c.parent = root
+    if (root && root !== id) c.parent = store.orig.get(id)!.root = root
     else if (pid && done.has(pid)) c.done = true
   }
   return store

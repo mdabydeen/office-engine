@@ -5,7 +5,7 @@
  */
 import { safeHref } from '../url'
 import { officeHex } from '../color'
-import { relOfType } from '../opc'
+import { relOfType, type OpcPackage } from '../opc'
 import { cssFont } from '../fonts'
 import {
   clone, el, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
@@ -1868,28 +1868,33 @@ async function savedParts(doc: DocxDocument): Promise<{ body?: string; comments?
 }
 
 /**
+ * The package a save writes: a copy of the document's with the parts above in it. The document goes on as it was, and
+ * what it saves later is what a copy that never saved does (comments whose text was gone at one save are in the next
+ * one when an undo brought it back).
+ */
+async function savedPackage(doc: DocxDocument): Promise<OpcPackage> {
+  if (!doc.ready) throw new Error('Document is still loading')
+  const { body, comments } = await savedParts(doc)
+  const pkg = doc.pkg.fork()
+  if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
+  if (body !== undefined) pkg.setPart(doc.mainPath, body)
+  return pkg
+}
+
+/**
  * A fingerprint (32 hex digits) of the document: of the file a save would write, worked out on a copy of the package
  * (nothing is written). A save is a function of the document (see `paraXml`, `bodyXml`, `numberChanges`, the ids of
  * relationships, the names of pictures): two copies that hold the same document have the same fingerprint, whatever
  * edits made it and whatever they saved before; copies that differ in anything the file would hold do not.
  */
 export async function docxDigest(doc: DocxDocument): Promise<string> {
-  if (!doc.ready) throw new Error('Document is still loading')
-  const { body, comments } = await savedParts(doc)
-  const pkg = doc.pkg.fork()
-  if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
-  if (body !== undefined) pkg.setPart(doc.mainPath, body)
-  const keys = await pkg.partKeys()
+  const keys = await (await savedPackage(doc)).partKeys()
   const list = [...keys].map(([p, k]) => `${p.toLowerCase()}\u0000${k}`).sort()
   return hexOf(hash128(list.join('\n')), 32)
 }
 
 export async function saveDocx(doc: DocxDocument): Promise<Blob> {
-  if (!doc.ready) throw new Error('Document is still loading')
-  const { body, comments } = await savedParts(doc)
-  if (comments) await writeDocxComments(doc.pkg, doc.mainPath, doc.comments, comments)
-  if (body !== undefined) doc.pkg.setPart(doc.mainPath, body)
-  return doc.pkg.save(DOCX_MIME)
+  return (await savedPackage(doc)).save(DOCX_MIME)
 }
 
 /** the root of the main part declares the TeX namespace, ignorable (Markup Compatibility), as Word wants it */
