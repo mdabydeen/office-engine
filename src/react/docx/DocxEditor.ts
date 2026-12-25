@@ -1418,12 +1418,24 @@ export class DocxEditor implements RichHost<Paragraph> {
         break
       case 'delRow':
         next = deleteRow(t, ri)
-        caret = `${bi}.${Math.max(0, Math.min(ri, (next?.rows.length ?? 1) - 1))}.0.0`
+        if (next) {
+          const r = Math.min(ri, next.rows.length - 1)
+          // (a row merged cells cover whole has no cell of its own: the one over it)
+          const over = next.rows[r].cells.length ? undefined : gridOf(next).at(r, 0)
+          caret = `${bi}.${over?.ri ?? r}.${over?.ci ?? 0}.0`
+        }
         break
-      case 'delCol':
+      case 'delCol': {
         next = deleteCol(t, g)
-        caret = `${bi}.${ri}.${Math.max(0, ci - 1)}.0`
+        // the cell before it in the row, else the one after; none: the row went with its last cell, a merged cell that
+        // covered it. Found by what it holds: rows that went moved it up
+        const row = t.rows[ri]?.cells ?? []
+        const { at } = gridOf(t)
+        const to = row[ci - 1] ?? (row[ci]?.colSpan > 1 ? row[ci] : (row[ci + 1] ?? at(ri, g - 1)?.cell ?? at(ri, g + 1)?.cell))
+        const now = next && gridOf(next).cells.find((c) => c.cell.blocks === to?.blocks)
+        caret = `${bi}.${now?.ri ?? 0}.${now?.ci ?? 0}.0`
         break
+      }
       case 'delTable':
         next = null
         break
@@ -1434,6 +1446,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       return
     }
     next = { ...next, tid: t.tid ?? this.nextPid++ }
+    // (a cell may start with a table: in its first paragraph)
+    const [, r, c] = caret.split('.').map(Number)
+    const first = next.rows[r]?.cells[c]?.blocks.findIndex((b) => b.t === 'p') ?? 0
+    if (first > 0) caret = `${bi}.${r}.${c}.${first}`
     this.replaceBlocks(bi, 1, [next], { a: { pa: caret, o: 0 }, f: { pa: caret, o: 0 } })
   }
 
