@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** office-convert: converts files on the command line, or runs the HTTP service (`office-convert serve`). */
-import { closeSync, constants, createReadStream, existsSync, fstatSync, ftruncateSync, openSync, statSync, writeSync, type Stats } from 'node:fs'
+import { closeSync, constants, createReadStream, existsSync, fstatSync, ftruncateSync, openSync, readFileSync, statSync, writeSync, type Stats } from 'node:fs'
 import { availableParallelism } from 'node:os'
 import { basename, delimiter, dirname, extname, join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -26,6 +26,8 @@ Options:
       --sheet <n|name>  CSV / TSV: the sheet written (default: the one the file was saved on);
                         PDF: the one sheet written (default: all but the hidden ones)
       --encoding <enc>  text files: the encoding they are read in (default: a guess)
+      --password-file <path>  protected .docx, .xlsx, .pptx: a file whose first line is their password
+                        (what is written has none)
       --slides <pages>  PDF: the slides (a document's or a workbook's pages) written, as 1-3,5
                         (default all but the hidden ones)
       --hidden          PDF: hidden slides or sheets too
@@ -67,6 +69,7 @@ const { values: o, positionals } = (() => {
         name: { type: 'string' },
         sheet: { type: 'string' },
         encoding: { type: 'string' },
+        'password-file': { type: 'string' },
         force: { type: 'boolean', short: 'f' },
         jobs: { type: 'string', short: 'j' },
         timeout: { type: 'string' },
@@ -159,6 +162,15 @@ async function convertFiles() {
       fail(`--time-zone: ${(e as Error).message}`)
     }
   }
+  // (read from a file: a password on the command line is seen by every user of the machine, and kept in the shell's history)
+  let password: string | undefined
+  if (o['password-file'] !== undefined) {
+    try {
+      password = readFileSync(o['password-file'], 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0]
+    } catch (e) {
+      fail(`--password-file: ${(e as Error).message}`)
+    }
+  }
   const slides = o.slides !== undefined ? (pageRanges(o.slides) ?? fail(`--slides “${o.slides}” is not a list of pages such as 1-3,5`)) : undefined
   // (the font folders are read when a PDF is first asked for)
   const converter = new Converter({ workers: Math.min(inputs.length, num(o.jobs, undefined, 0, '--jobs') || availableParallelism()), timeout: num(o.timeout, undefined, 120, '--timeout') * 1000, bytes: Infinity, fonts: () => findFonts(fontDirs()) })
@@ -182,7 +194,7 @@ async function convertFiles() {
     if (!stdin && statSync(input).size > maxBytes) throw tooBig()
     // (read up to the limit whatever the size said: a pipe or a device has none)
     const data = await readAtMost(stdin ? process.stdin : createReadStream(input), maxBytes, tooBig)
-    const r = await converter.convert(data, { ...(to ? { to } : {}), name: stdin ? (o.name ?? 'document') : basename(input), ...(o.sheet !== undefined ? { sheet: o.sheet } : {}), ...(o.encoding ? { encoding: o.encoding } : {}), ...(slides ? { slides } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o['notes-only'] ? { notes: 'only' as const } : o.notes ? { notes: true } : {}), ...(timeZone ? { timeZone } : {}) })
+    const r = await converter.convert(data, { ...(to ? { to } : {}), name: stdin ? (o.name ?? 'document') : basename(input), ...(o.sheet !== undefined ? { sheet: o.sheet } : {}), ...(o.encoding ? { encoding: o.encoding } : {}), ...(password !== undefined ? { password } : {}), ...(slides ? { slides } : {}), ...(o.hidden ? { hidden: true } : {}), ...(o['notes-only'] ? { notes: 'only' as const } : o.notes ? { notes: true } : {}), ...(timeZone ? { timeZone } : {}) })
     for (const w of r.warnings) process.stderr.write(`${input}: ${w}\n`)
     if (out === '-') {
       await new Promise<void>((done, failed) => process.stdout.write(r.data, (e) => (e ? failed(e) : done())))
@@ -216,7 +228,7 @@ async function convertFiles() {
       } catch (e) {
         failed++
         const err = e as NodeJS.ErrnoException
-        process.stderr.write(`${input}: ${err.code === 'EEXIST' ? `${err.path ?? 'the output'} exists (--force overwrites it)` : err.message}\n`)
+        process.stderr.write(`${input}: ${err.code === 'EEXIST' ? `${err.path ?? 'the output'} exists (--force overwrites it)` : err.message}${err.code === 'password-required' ? ' (or give its password: --password-file)' : ''}\n`)
       }
     }
   }

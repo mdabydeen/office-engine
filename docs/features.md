@@ -28,7 +28,14 @@ XLSX charts are drawn as SVG over the cells: bar and column (clustered, stacked,
 
 Charts have limits, so a crafted file cannot hold the page: a chart reads up to 250,000 points, and the charts of a sheet, a document or a presentation 1,000,000 together; a chart's picture is up to 8 MB, and the pictures of a page 16 MB together; a 3D chart is drawn with up to 20,000 marks (bars, mesh cells). A chart past one of these shows its placeholder. A chart draws up to 2,000 series data labels and 20,000 markers: of more, every k-th point shows its own.
 
-Password-protected (encrypted) files are not supported.
+### Password-protected files
+
+- **Opened with their password**: .docx, .xlsx and .pptx files (templates and files with macros too) encrypted as Office 2010 and later (agile) and Office 2007 (standard) do: AES with 128, 192 or 256-bit keys, SHA-1, SHA-256, SHA-384 or SHA-512. The file is decrypted in the worker, by the engine's own code: it works on a plain `http://` page too
+- **The viewer asks** for the password, again after a wrong one; cancelled, it says that one is needed. The password is kept in memory only, for as long as that file is the one shown
+- **Saved files have no password**: the engine does not write encrypted files. The viewer says so when a protected file opens (where it can be saved), after the first save, and in Document details
+- **A damaged file is told from a wrong password**: the checksum an agile file carries is verified once the password fits; an Office 2007 file carries none, so damage in one shows as a file that does not open
+- **Not opened, with or without a password** (an error says that the file is protected): .doc, .xls, .ppt, OpenDocument and Apple files with one, files protected by rights management (IRM), by a certificate alone or by an add-in's own encryption
+- **Time**: Office has the password hashed 100,000 times (about 0.15 s here); a file may ask for up to 10,000,000 times, the most the format allows, which takes 15 to 20 s
 
 ### Word, Excel and PowerPoint 97-2003, RTF and OpenDocument
 
@@ -81,7 +88,7 @@ The format comes from the file's bytes (compound file, `{\rtf`, OpenDocument `mi
 - **Converted**: slide size, master pages as slide masters (theme colors and fonts, backgrounds, drawings, placeholders, title / outline text styles), slides with their own backgrounds, hidden slides, date / footer / slide number; text with lists, bullets and numbering, fonts, sizes, colors, alignment, spacing, links, fields; preset and custom shapes (`draw:enhanced-geometry` drawn as custom geometry), lines and connectors with arrowheads, fills (solid, gradient, bitmap, hatch), shadows, rotation, skew and flips; pictures (cropped), groups, tables (cell styles, merged cells), speaker notes and comments (saved in the file), text that shrinks to fit
 - **Not yet**: charts and embedded objects without a picture (a labeled box), 3D scenes, Fontwork effects, animations and transitions
 
-**Not supported**: password-protected files, Word 6.0 / 95, Excel 2.x-4.0 and PowerPoint 95 files, OpenOffice.org 1.x files (`.sxw`, `.sxc`, `.sxi`): each gives an error saying so.
+**Not supported**: password-protected files of these formats, Word 6.0 / 95, Excel 2.x-4.0 and PowerPoint 95 files, OpenOffice.org 1.x files (`.sxw`, `.sxc`, `.sxi`): each gives an error saying so.
 
 ### Apple Pages, Keynote and Numbers (view only)
 

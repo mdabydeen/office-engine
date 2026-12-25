@@ -6,7 +6,7 @@ import type { Block } from '../../../src/core/docx/types'
 import type { SlideModel } from '../../../src/core/pptx/types'
 import type { SheetProgress } from '../../../src/core/xlsx/types'
 import { Engine } from '../../../src/core/worker/engine'
-import { isPdf, namedPdf } from '../../../src/core/filetype'
+import { isPdf, namedPdf, PasswordError } from '../../../src/core/filetype'
 import { checkTimeZone } from '../../../src/core/draw/zone'
 import { isBareBiff, isCfb, isRtf, LEGACY_KIND } from '../../../src/core/legacy'
 import { Cfb } from '../../../src/core/legacy/cfb'
@@ -64,6 +64,11 @@ export interface ConvertOptions {
   encoding?: string
   /** the file is source code in this language ("typescript", "py"…), whatever its name says */
   language?: string
+  /**
+   * The password a protected .docx, .xlsx or .pptx opens with (another file ignores it). Without the right one the
+   * conversion fails with a `ConvertError` `password-required` or `wrong-password`. What is written has none.
+   */
+  password?: string
   /** bytes the file written may have (default 1 GB): a larger one fails with a `ConvertError` `too-large` */
   maxOutput?: number
   /** bytes a gzip-compressed input (.csv.gz, .svgz) may unpack to (default 1 GB) */
@@ -113,11 +118,14 @@ export interface Converted {
   warnings: string[]
 }
 
-/** A request the converter cannot do (a format it does not write, from this kind of document): the HTTP service answers 400 / 501 */
+/**
+ * A request the converter cannot do (a format it does not write, from this kind of document): the HTTP service answers
+ * 400 / 501; or a protected file, and the password that opens it was not given: 422, as for any file it cannot read
+ */
 export class ConvertError extends Error {
   constructor(
     message: string,
-    readonly code: 'unsupported' | 'not-implemented' | 'too-large',
+    readonly code: 'unsupported' | 'not-implemented' | 'too-large' | 'password-required' | 'wrong-password',
   ) {
     super(message)
     this.name = 'ConvertError'
@@ -252,7 +260,9 @@ export async function convert(input: Uint8Array | ArrayBuffer | Blob, opts: Conv
   opts.signal?.addEventListener('abort', stop, { once: true })
   try {
     const name = opts.name ?? (typeof File !== 'undefined' && input instanceof File ? input.name : undefined)
-    const info = await engine.open(input, { ...(name ? { name } : {}), ...(opts.encoding ? { encoding: opts.encoding } : {}), ...(opts.language ? { language: opts.language } : {}), maxUnpacked: opts.maxUnpacked ?? GB })
+    const info = await engine.open(input, { ...(name ? { name } : {}), ...(opts.encoding ? { encoding: opts.encoding } : {}), ...(opts.language ? { language: opts.language } : {}), ...(opts.password !== undefined ? { password: opts.password } : {}), maxUnpacked: opts.maxUnpacked ?? GB }).catch((e: unknown) => {
+      throw e instanceof PasswordError ? new ConvertError(e.message, e.code) : e
+    })
     aborted(opts.signal)
     // (the viewer shows a PDF as it is, through pdf.js: nothing here reads its pages)
     if (info.kind === 'pdf') throw pdfInput()

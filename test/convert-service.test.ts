@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { gzipSync } from 'node:zlib'
 import { BusyError, convert, ConvertError, Converter, createHandler, findFonts, pageRanges, TimeoutError, withGenerics } from '../packages/convert/src/index'
+import { encryptAgile, encryptStandard } from './encrypt'
 import { testFont } from './font-builder'
 import { book, rows } from './xlsx-builder'
 import { printBook, row } from './xlsx-print-builder'
@@ -1055,5 +1056,85 @@ describe('PDF: second review', () => {
     expect(await failure(S('sample.pptx'), { slides: [] })).toEqual(['unsupported', 'No slides were asked for'])
     // asked for, they are written
     expect((await convert(hidden, { to: 'pdf', fonts, hidden: true, slides: [0, 1] })).ext).toBe('pdf')
+  })
+})
+
+describe('protected files', () => {
+  const password = 'pä$$ wörd'
+  const locked = encryptAgile(S('sample.docx'), password, { spinCount: 1000 })
+  const pool = new Converter({ workers: 1 })
+  const handle = createHandler(pool)
+  afterAll(() => pool.close())
+  const form = (files: [string, Uint8Array][], fields: Record<string, string>) => {
+    const f = new FormData()
+    for (const [name, data] of files) f.append('files', new Blob([data as BlobPart]), name)
+    for (const [k, v] of Object.entries(fields)) f.append(k, v)
+    return f
+  }
+  const post = (path: string, body: BodyInit) => handle(new Request(`http://x${path}`, { method: 'POST', body }))
+
+  test('are converted with their password; what is written has none', async () => {
+    const r = await convert(locked, { name: 'plan.docx', password })
+    expect([r.name, r.kind, r.from]).toEqual(['plan.docx', 'docx', undefined])
+    expect(text((await convert(r.data, { name: r.name, to: 'md' })).data)).toBe(text((await convert(S('sample.docx'), { name: 'plan.docx', to: 'md' })).data))
+    // a file that is not protected does not ask what the password is for
+    expect((await convert(S('sample.doc'), { name: 'a.doc', password })).kind).toBe('docx')
+  })
+
+  test('without it, or with another one, the error has its code, across the thread too', async () => {
+    for (const run of [convert, pool.convert.bind(pool)]) {
+      for (const [opts, code] of [[{}, 'password-required'], [{ password: 'no' }, 'wrong-password']] as const) {
+        const e = await run(locked, { name: 'plan.docx', ...opts }).catch((e) => e)
+        expect(e).toBeInstanceOf(ConvertError)
+        expect(e.code).toBe(code)
+      }
+    }
+  })
+
+  test('the service reads it from the form, on both routes, and refuses it in the address', async () => {
+    const deck = encryptStandard(S('sample.pptx'), password)
+    const md = await post('/convert', form([['plan.docx', locked]], { to: 'md', password }))
+    expect(md.status).toBe(200)
+    const pdf = await post('/forms/libreoffice/convert', form([['deck.pptx', deck]], { password, nativePageRanges: '1' }))
+    expect(pdf.status).toBe(200)
+    expect(text(new Uint8Array(await pdf.arrayBuffer()).subarray(0, 5))).toBe('%PDF-')
+    expect((await post('/convert', form([['plan.docx', locked]], {}))).status).toBe(422)
+    const wrong = await post('/convert', form([['plan.docx', locked]], { password: 'hunter2' }))
+    expect(wrong.status).toBe(422)
+    expect(await wrong.text()).not.toContain('hunter2')
+    expect((await post('/forms/libreoffice/convert', form([['deck.pptx', deck]], {}))).status).toBe(400)
+    const inAddress = await post(`/convert?to=md&password=${encodeURIComponent(password)}`, form([['plan.docx', locked]], {}))
+    expect(inAddress.status).toBe(400)
+    expect(await inAddress.text()).toContain('not in the address')
+  })
+
+  test('the service takes an empty password as one, and refuses a longer one than any program takes', async () => {
+    const empty = encryptAgile(S('sample.docx'), '', { spinCount: 1000 })
+    expect((await post('/convert', form([['plan.docx', empty]], { to: 'md', password: '' }))).status).toBe(200)
+    expect((await post('/convert', form([['plan.docx', empty]], { to: 'md' }))).status).toBe(422)
+    for (const path of ['/convert', '/forms/libreoffice/convert']) {
+      const long = await post(path, form([['plan.docx', locked]], { password: 'x'.repeat(1025) }))
+      expect(long.status).toBe(400)
+      expect(await long.text()).toContain('password is too long')
+    }
+  })
+
+  test('the command reads it from a file', () => {
+    const dir = mkdtempSync(`${tmpdir()}/office-convert-`)
+    try {
+      writeFileSync(`${dir}/plan.docx`, locked)
+      writeFileSync(`${dir}/password.txt`, `${password}\n`)
+      const run = (...args: string[]) => Bun.spawnSync(['bun', `${import.meta.dir}/../packages/convert/src/cli.ts`, 'plan.docx', '-t', 'txt', '-o', '-', ...args], { cwd: dir, timeout: 60_000 })
+      const ok = run('--password-file', 'password.txt')
+      expect(ok.exitCode).toBe(0)
+      expect(ok.stdout.length).toBeGreaterThan(100)
+      const none = run()
+      expect(none.exitCode).toBe(1)
+      expect(none.stderr.toString()).toContain('password-protected')
+      expect(none.stderr.toString()).toContain('--password-file')
+      expect(run('--password-file', 'missing.txt').exitCode).toBe(2)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

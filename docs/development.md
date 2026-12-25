@@ -33,6 +33,7 @@ DocViewer ─ useDocument ─ DocumentClient ⇄ RPC ⇄ Engine
 
 ```
 src/core     parsers, DOM-free (runs in worker / Bun)
+  crypto     password-protected OOXML: SHA, HMAC and AES decryption, and the two descriptors of [MS-OFFCRYPTO] (no crypto.subtle: it is missing on http://)
   legacy     .doc / .xls / .ppt (compound file reader + converters), .rtf, OpenDocument → DOCX / XLSX / PPTX
   iwork      Pages / Keynote / Numbers → DOCX / PPTX / XLSX
   visio      Visio drawings (.vsdx) → PPTX
@@ -51,6 +52,10 @@ src/collab   real-time collaboration (hub, session, per-format adapters)
 ```sh
 bun scripts/font-check.ts /usr/share/fonts/truetype/*/*.ttf "/System/Library/Fonts/Helvetica.ttc#1"   # needs hb-shape and hb-view
 ```
+
+### Password-protected files
+
+`src/core/crypto` decrypts them: `sha.ts` and `aes.ts` are the primitives (`test/crypto.test.ts`: the published vectors of FIPS 180-4, FIPS 197, SP 800-38A and RFC 2202 / 4231), `office.ts` reads the descriptor, bounds what it asks for and tells a wrong password from a damaged file (`test/encrypted.test.ts`). `test/encrypt.ts` writes encrypted files for the tests with node:crypto. Having the same author as the reader it could share a misreading of the specification, so `test/fixtures/encrypted` has files other programs wrote. After a change to either, check them against [msoffcrypto-tool](https://github.com/nolze/msoffcrypto-tool) both ways, in a virtual environment outside the repository. Version 6.1.2 cannot open agile files with 192-bit keys, or with SHA-1 and 256-bit keys: it neither cuts the package key to its size nor pads a hash that is shorter than the key.
 
 ### DOCX pages
 
@@ -88,6 +93,7 @@ The app reads `DocViewer` props from the query string (`?src=samples/sample.docx
 | `focus-qa3.spec.ts`        | the keyboard after a dialog, a thumbnail or a sheet tab: focus trap, focus return, Ctrl+S                                                |
 | `file-menu.spec.ts`        | every File entry: New, Open (conversions), Import, Save, Rename, Download as, Details, Print                                             |
 | `pdf.spec.ts`              | PDF files with pdf.js: text selected with the mouse and copied, links, bookmarks, zoom, long files, File menu, no pdf.js                 |
+| `password.spec.ts`         | protected files: the password dialog (wrong, right, cancelled), saved without one, File → Open with unsaved changes, headless            |
 | `permissions.spec.ts`      | `allowSave` / `allowDownload` combinations, image download, Ctrl+S / Ctrl+P                                                              |
 | `color.spec.ts`            | custom colors (system picker, recent list, persistence) in the 3 formats                                                                 |
 | `code.spec.ts`             | code blocks in Markdown and source files: syntax colors, editing, bytes and line breaks kept                                             |

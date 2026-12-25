@@ -4,9 +4,10 @@
  *
  *   POST /convert                     multipart: the files (any field name), `to`, `sheet`, `encoding`, `language`,
  *                                     `slides` (PDF: "1-3,5"), `hidden`, `timeZone` (PDF: "Europe/Berlin", the zone dates are
- *                                     written in); or the file as the body: /convert?to=docx&name=report.doc
+ *                                     written in), `password` (the one a protected file opens with: in the form,
+ *                                     never in the address); or the file as the body: /convert?to=docx&name=report.doc
  *   POST /forms/libreoffice/convert   Gotenberg's route: the files to PDF, `nativePageRanges` the slides (or pages)
- *                                     written, `exportHiddenSlides`. Presentations, documents and spreadsheets;
+ *                                     written, `exportHiddenSlides`, `password`. Presentations, documents and spreadsheets;
  *                                     what it can be asked for and is not done here, 400
  *                                     (a spreadsheet is printed as its own page setup says: `singlePageSheets`,
  *                                     `landscape` and the paper size fields are not read)
@@ -76,11 +77,14 @@ export function createHandler(converter: Converter, opts: ServiceOptions = {}): 
       if (path !== '/convert' && !gotenberg) throw new HttpError(404, 'Not found')
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed: POST the files')
 
+      // (addresses are kept in logs, of proxies too)
+      if (url.searchParams.has('password')) throw new HttpError(400, 'Send the password as a field of the form, not in the address')
+
       const { files, fields, all } = await readRequest(req, url, maxBytes, hold, gotenberg)
       if (!files.length) throw new HttpError(400, 'No file: POST the files as multipart/form-data, or one file as the body')
       if (files.length > maxFiles) throw new HttpError(400, `Too many files: at most ${maxFiles} in one request`)
       // Gotenberg's LibreOffice route writes PDF whatever else it is told; what it can be asked for and is not done here
-      // is refused, not left out without a word (a file asked for with a password is not given without one)
+      // is refused, not left out without a word (a PDF asked for with a password, `userPassword`, is not given without one)
       if (gotenberg) {
         // (every time a field is given counts here, whichever one the route reads: a watermark sent after an empty one
         // is still asked for)
@@ -109,11 +113,15 @@ export function createHandler(converter: Converter, opts: ServiceOptions = {}): 
       const range = fields.get(rangeField)?.trim()
       const slides = range ? pageRanges(range) : undefined
       if (slides === null) throw new HttpError(400, `${rangeField} “${range}” is not a list of pages such as 1-3,5`)
+      // (every file's conversion gets a copy of it, so its length counts; an empty one is a password too)
+      const password = fields.get('password')
+      if (password !== undefined && password.length > MAX_PASSWORD) throw new HttpError(400, `The password is too long: at most ${MAX_PASSWORD} characters`)
       const options: ConvertOptions = {
         ...(to ? { to: to as Target } : {}),
         ...(fields.get('sheet') ? { sheet: fields.get('sheet')! } : {}),
         ...(fields.get('encoding') ? { encoding: fields.get('encoding')! } : {}),
         ...(fields.get('language') ? { language: fields.get('language')! } : {}),
+        ...(password !== undefined ? { password } : {}),
         ...(slides ? { slides } : {}),
         ...((gotenberg ? flag(fields, 'exportHiddenSlides') : /^(true|1|yes)$/i.test(fields.get('hidden')?.trim() ?? '')) ? { hidden: true } : {}),
         ...notesOf(gotenberg, fields),
@@ -152,13 +160,16 @@ interface Upload {
   field?: string
 }
 
+/** characters of a password: Office takes 255 ([MS-OFFCRYPTO] 2.3.4.7), other programs may take more */
+const MAX_PASSWORD = 1024
+
 /**
  * Gotenberg's fields that change what the PDF shows or what it claims to be, done by LibreOffice or its PDF engines,
  * not here: refused, so no one is handed a file without the watermark, the attachment or the conformance asked for.
  * The others (image quality, bookmarks, viewer preferences, Writer's or Calc's own options) are hints, left as they are.
  */
 const UNDONE_TEXT = [
-  'pdfa', 'userPassword', 'ownerPassword', 'password', 'splitMode', 'splitSpan',
+  'pdfa', 'userPassword', 'ownerPassword', 'splitMode', 'splitSpan',
   'nativeWatermarkText', 'nativeTiledWatermarkText', 'watermarkSource', 'watermarkExpression',
   'stampSource', 'stampExpression', 'rotateAngle', 'facturxConformanceLevel',
 ]
@@ -330,11 +341,11 @@ function errorResponse(e: unknown, gotenberg = false): Response {
   const err = e as Error
   const status =
     e instanceof HttpError ? e.status
-    : e instanceof ConvertError ? (e.code === 'not-implemented' ? 501 : e.code === 'too-large' ? 413 : 400)
+    : e instanceof ConvertError && !(e.code === 'password-required' || e.code === 'wrong-password') ? (e.code === 'not-implemented' ? 501 : e.code === 'too-large' ? 413 : 400)
     : e instanceof BusyError || e instanceof TimeoutError ? 503
     : e instanceof ThreadError ? 500
     : err?.name === 'AbortError' ? 499
-    // the file could not be read (damaged, encrypted, not a format the engine knows): Gotenberg says 400
+    // the file could not be read (damaged, protected by a password not given, not a format the engine knows): Gotenberg says 400
     : gotenberg ? 400
     : 422
   const res = new Response(`${err?.message ?? String(e)}\n`, { status, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })

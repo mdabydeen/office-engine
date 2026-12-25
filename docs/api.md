@@ -90,7 +90,7 @@ CSS is auto-injected, no import needed (or import `@p10node/office-engine/styles
 | `collab`           | `CollabOptions`                                              | –         | Real-time collaboration, see [collaboration](collaboration.md)                                                                                               |
 | `comments`         | `CommentOptions \| false`                                    | `{}`      | Comments (see below); `false` hides them                                                                                                                     |
 | `onLoad`           | `(client) => void`                                           | –         | Once per opened document                                                                                                                                     |
-| `onError`          | `(error) => void`                                            | –         |                                                                                                                                                              |
+| `onError`          | `(error) => void`                                            | –         | A protected file whose password was not given: `error.code` is `'password-required'` (see [Password-protected files](#password-protected-files))             |
 | `controller`       | `ViewerController`                                           | its own   | The viewer's state and commands for the host, see [headless mode](#headless-mode)                                                                            |
 | `headless`         | `boolean`                                                    | `false`   | The document alone: no top bar, zoom control, outline panel, sheet tabs or slide list                                                                        |
 
@@ -541,6 +541,42 @@ const pdfjs = async () => {
 - **Not yet**: a find bar over the whole file, page thumbnails, forms and annotations other than links (drawn as part of the page, not filled in), rotating pages. `@p10node/convert` refuses a PDF file (`code: 'unsupported'`).
 - **CSP**: pdf.js runs in its own worker (`worker-src` must allow its URL) and is given `isEvalSupported: false`, so it needs no `unsafe-eval`.
 
+## Password-protected files
+
+A .docx, .xlsx or .pptx encrypted with a password (see [what is read](features.md#password-protected-files)) opens once it is given.
+
+**The viewer** asks for it with the dialog it asks for a PDF file's (your `Dialog`, with `components`), again after a wrong one, also when `headless`. The document is `loading` meanwhile. `onError` is not called for a wrong password; it is called once when the dialog is cancelled, with an error whose `code` is `'password-required'`, and the viewer says that the file is protected.
+
+**A saved file has no password**, whatever the one opened had: `onSave` gets an ordinary Office file. The viewer tells the user when the file opens (if it can be saved) and after the first save; `client.info.encrypted` tells you, for a warning of your own or to encrypt the file again on your side:
+
+```tsx
+<DocViewer src={file} onLoad={(client) => setWasProtected(!!client.info.encrypted)} onSave={upload} />
+```
+
+**Without the viewer**, pass `password` to `DocumentClient.open` and read `code` on the error (a `PasswordError`):
+
+```ts
+async function openProtected(file: Blob) {
+  let password: string | undefined
+  for (;;) {
+    try {
+      return await DocumentClient.open(file, { password })
+    } catch (e) {
+      const { code } = e as { code?: string }           // 'password-required' | 'wrong-password'; none for any other error
+      if (code !== 'password-required' && code !== 'wrong-password') throw e
+      const given = await askTheUser(code === 'wrong-password')
+      if (given === null) throw e
+      password = given
+    }
+  }
+}
+```
+
+- `useDocument(src, { password })` opens the file again when `password` changes; its `error` has the same `code`. Its fourth argument, `(wrong, signal) => Promise<string | null>`, is asked for the password instead (`null`: none is given).
+- A file that is not encrypted ignores `password`. Protection the engine does not read (.doc / .xls / .ppt, rights management…) is an ordinary error without a `code`: no password would open it, so do not ask for one.
+- The password is not in any error, event or address, and nothing stores it.
+- Each try opens the file anew: a URL is requested again for each (pass a `Blob` to download it once).
+
 ## Without a React build
 
 ```html
@@ -574,6 +610,8 @@ await doc.call('mail.attachment', 0)       // an attachment's file (a Blob of it
 doc.info.imported                          // 'csv' / 'tsv' / 'text' / 'markdown' / 'html' / 'svg' / 'mermaid' / 'plantuml' / 'graphviz' / 'code': a plain file, built as xlsx / docx (editable)
 doc.info.language                          // 'code' (a source file): its language, 'typescript' / 'python' / 'json'… (the hint's own word when it is not one the highlighter knows)
 doc.info.converted                         // 'doc' / 'xls' / 'ppt' / 'rtf' / 'odt' / 'ods' / 'odp': converted to docx / xlsx / pptx (editable, saved as such)
+// open(src, { password }): a .docx / .xlsx / .pptx encrypted with one; without the right one the error has a `code` (see Password-protected files)
+doc.info.encrypted                         // true: it was opened with a password. What 'save' gives has none
 doc.info.ext                               // 'xlsm' / 'xltx' / 'docm' / 'dotx' / 'pptm' / 'potx' / 'ppsx' …: the file is that variant, and is saved as it (undefined: plain docx / xlsx / pptx)
 doc.on('docx:blocks', (blocks) => {})      // docx: streamed blocks
 await doc.call('docx.start')

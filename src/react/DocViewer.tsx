@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useInsertionEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { DocSource } from '../core/source'
-import { DocumentClient, type OpenOptions } from '../core/worker/client'
+import type { DocumentClient, OpenOptions } from '../core/worker/client'
 import type { Zoom } from './common/ZoomControl'
 import { DocxView } from './docx/DocxView'
 import { ViewerContext, type FileOps, type ViewerApi } from './common/Slots'
 import { StatusContext } from './common/Status'
-import { ConfirmDialog, PromptDialog, Toast } from './common/Dialog'
+import { ConfirmDialog, PromptDialog, Toast, type PromptSpec } from './common/Dialog'
 import { download, Icon, IconsProvider, type Icons } from './edit/Toolbar'
 import { UIComponentsProvider, type UIComponents } from './ui'
 import { createViewerController, internalController, type ViewerController } from './controller'
@@ -13,10 +13,11 @@ import { DetailsDialog } from './file/DetailsDialog'
 import { FileMenu, useFileActions, type FileMenuItem } from './file/FileMenu'
 import { importFile, type Imported } from './file/importFile'
 import { blankPptx, parasToDocx, rowsToXlsx } from '../core/convert'
+import { PasswordError } from '../core/filetype'
 import type { DocKind } from '../core/opc'
 import { extOf, HAS_SOURCE, PLAIN_EXT, PLAIN_FILE, unpackedName, type PlainFormat } from '../core/plain'
 import { injectStyles } from './injectStyles'
-import { isTextEntry, useIsoLayoutEffect, useSize } from './common/hooks'
+import { isTextEntry, useIsoLayoutEffect, useLatest, useSize } from './common/hooks'
 import { useThemeRoot, type Theme } from './theme'
 import { SourceEditor } from './source/SourceEditor'
 import { CodeView } from './source/CodeView'
@@ -25,7 +26,7 @@ import { PictureView } from './picture/PictureView'
 import { PdfView } from './pdf/PdfView'
 import type { PdfJsSource } from './pdf/source'
 import { PptxView } from './pptx/PptxView'
-import { useDocument } from './useDocument'
+import { openAsking, useDocument, type AskPassword } from './useDocument'
 import { XlsxView } from './xlsx/XlsxView'
 import type { CollabOptions } from '../collab'
 import { CollabBar, PeerOverlay, useCollab } from '../collab/react'
@@ -243,7 +244,36 @@ function Viewer(props: DocViewerProps) {
   // (the host's language hint is for its own file, not one opened from the File menu)
   // (a mail message's header is written in the viewer's language)
   const mailTexts = useMemo(() => ({ texts: t.mail, locale: t.locale }), [t])
-  const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: opened ? undefined : props.language, mail: mailTexts }, !!opened?.live)
+  // ---- password: a protected file asks for it, again after a wrong one, until it opens or the dialog is cancelled ----
+  // (numbered: what was typed for one file is never left in the field that asks for another's)
+  const [passwordPrompt, setPasswordPrompt] = useState<{ n: number; spec: PromptSpec } | null>(null)
+  const asked = useRef(0)
+  const tRef = useLatest(t)
+  const askPassword = useCallback<AskPassword>(
+    (wrong, signal) =>
+      new Promise((resolve) => {
+        if (signal.aborted) return resolve(null)
+        const p = tRef.current.password
+        const spec: PromptSpec = {
+          title: wrong ? p.wrong : p.needed,
+          label: p.label,
+          ok: p.open,
+          secret: true,
+          onOk: resolve,
+          onCancel: () => resolve(null),
+        }
+        // another file is opened, or the viewer is gone: its question goes with it
+        signal.addEventListener('abort', () => {
+          setPasswordPrompt((cur) => (cur?.spec === spec ? null : cur))
+          resolve(null)
+        })
+        setPasswordPrompt({ n: ++asked.current, spec })
+      }),
+    [tRef],
+  )
+  /** an error as the user reads it: a protected file's in the viewer's language (`onError` gets the error itself) */
+  const errorText = (e: Error) => (e instanceof PasswordError ? (e.code === 'wrong-password' ? t.password.wrong : t.password.needed) : e.message)
+  const { client, error, loading, progress } = useDocument(opened ? opened.src : src, { name: loadName, headers, credentials, worker, language: opened ? undefined : props.language, mail: mailTexts, password: opened?.password }, !!opened?.live, askPassword)
   // Save ownership follows the document, including a source change before its client is ready.
   const saveSession = useMemo(() => ({ live: true, saving: false, revision: 0 }), [client, src, opened])
   useEffect(() => {
@@ -391,9 +421,11 @@ function Viewer(props: DocViewerProps) {
   useEffect(() => {
     if (client) onLoadRef.current?.(client)
   }, [client])
+  // once per error, for the same reason: a new `onError` that comes with another file is not told of the last one's
+  const onErrorRef = useLatest(onError)
   useEffect(() => {
-    if (error) onError?.(error)
-  }, [error, onError])
+    if (error) onErrorRef.current?.(error)
+  }, [error, onErrorRef])
 
   // a converted file (CSV → xlsx…) starts unsaved
   const openedDirty = useRef(false)
@@ -413,10 +445,15 @@ function Viewer(props: DocViewerProps) {
     changeDirty(!!client && openedDirty.current)
     if (client) openedDirty.current = false
   }, [client, changeDirty])
+  /** counts the edits, over every document shown: one made while another file is opened is seen by it */
+  const edits = useRef(0)
   const setDirty = useCallback(
     (d: boolean) => {
       if (!saveSession.live) return
-      if (d) saveSession.revision++
+      if (d) {
+        saveSession.revision++
+        edits.current++
+      }
       changeDirty(d)
     },
     [changeDirty, saveSession],
@@ -444,6 +481,8 @@ function Viewer(props: DocViewerProps) {
   }, [client, rebuilds, saveFormat, code, isCode])
   // saving without onSave means downloading (a PDF file has nothing to save: it is downloaded as it is)
   const canSave = allowSave && (!!onSave || allowDownload) && !isPdf
+  /** the protected document whose saved file was said to have no password */
+  const [toldUnprotected] = useState(() => new WeakSet<DocumentClient>())
   const saveFile = useCallback(async (original = false) => {
     if (!client || !saveSession.live || saveSession.saving || !(original ? allowDownload : canSave)) return
     saveSession.saving = true
@@ -466,6 +505,11 @@ function Viewer(props: DocViewerProps) {
       if (!original && onSave) await onSave(blob, saveName)
       else download(blob, original ? fileName : saveName)
       if (saveSession.live && saveSession.revision === revision && (!original || !onSave)) setDirty(false)
+      // said once for each document: a host may save after every change
+      if (saveSession.live && client.info?.encrypted && !toldUnprotected.has(client)) {
+        toldUnprotected.add(client)
+        setToast(tRef.current.password.savedWithout)
+      }
     } catch (e) {
       if (!saveSession.live) return
       onError?.(e as Error)
@@ -475,7 +519,7 @@ function Viewer(props: DocViewerProps) {
       saveSession.saving = false
       if (saveSession.live) setSaving(false)
     }
-  }, [client, saveSession, canSave, allowDownload, onSave, fileName, saveName, saveFormat, sourceText, setDirty, onError, isCode, codeLang])
+  }, [client, saveSession, canSave, allowDownload, onSave, fileName, saveName, saveFormat, sourceText, setDirty, onError, isCode, codeLang, tRef, toldUnprotected])
   const save = useCallback(() => saveFile(), [saveFile])
   // an edit in the document: its source (Markdown / HTML) is built again when shown or saved
   const setDocDirty = useCallback(
@@ -495,7 +539,8 @@ function Viewer(props: DocViewerProps) {
 
   const editSource = (text: string) => {
     setCode(text)
-    if (!sourceEdited.current) setDirty(true)
+    // (each time: saved since the last one, the source is unsaved again)
+    setDirty(true)
     sourceEdited.current = true
     lastEdit.current = 'source'
     clearTimeout(reloadTimer.current)
@@ -599,6 +644,11 @@ function Viewer(props: DocViewerProps) {
   const clearToast = useCallback(() => setToast(null), [])
   // the file opened but not whole (a CSV with more columns than a sheet holds): what is missing is said, not left to be found
   useEffect(() => client?.on('warning', (w) => setToast(w.text)), [client])
+  // a protected file is saved without its password: said when it opens, before anything is saved from it
+  const unprotects = !!client?.info?.encrypted && canSave
+  useEffect(() => {
+    if (unprotects) setToast(tRef.current.password.notKept)
+  }, [client, unprotects, tRef])
   const [confirm, setConfirm] = useState<{ message: string; run: () => void } | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [details, setDetails] = useState(false)
@@ -611,6 +661,15 @@ function Viewer(props: DocViewerProps) {
     setOpened(doc)
     if (edit) setEditing(true)
   }, [])
+  // a file opened to see whether it can be shown (File → Open, with unsaved changes) is given up with the document shown
+  const trial = useRef<AbortController | null>(null)
+  // (and so is the question whether to replace that document)
+  useEffect(() => {
+    if (opened?.live) return
+    trial.current?.abort()
+    setConfirm(null)
+  }, [src, opened])
+  useEffect(() => () => trial.current?.abort(), [])
   const canOpen = allowOpen && !props.collab
   const fileActions = useFileActions({
     kind: client?.kind,
@@ -628,14 +687,27 @@ function Viewer(props: DocViewerProps) {
       }),
     open: (file) =>
       replace(t.bar.replaceOpen(file.name), () => {
+        // The document stays in use until the file is open (a password may be asked for, and take its time to check):
+        // edits made meanwhile are not those that were agreed to be lost, so they are asked about too.
+        const agreed = edits.current
+        const showUnlessEdited = (doc: Imported) =>
+          dirtyNow.current && edits.current !== agreed ? setConfirm({ message: t.bar.replaceOpen(file.name), run: () => show(doc) }) : show(doc)
         importFile(file, t.file.unsupported)
           .then(async (doc) => {
             // Unsaved changes go with the document shown: not for a file that does not open (a damaged one, a
             // protected one), of which the error would be all that is left. It is opened once to see, then shown.
-            if (dirty) (await DocumentClient.open(doc.src, { name: doc.name, worker })).destroy()
-            show(doc)
+            if (!dirty) return showUnlessEdited(doc)
+            trial.current?.abort()
+            const { signal } = (trial.current = new AbortController())
+            try {
+              const { client, password } = await openAsking(doc.src, { name: doc.name, worker, signal }, askPassword)
+              client.destroy()
+              if (!signal.aborted) showUnlessEdited({ ...doc, password })
+            } catch (e) {
+              if (!signal.aborted) throw e
+            }
           })
-          .catch((e: Error) => setToast(e.message))
+          .catch((e: Error) => setToast(errorText(e)))
       }),
     save,
     downloadOriginal: () => saveFile(true),
@@ -714,7 +786,7 @@ function Viewer(props: DocViewerProps) {
       <div className="de-center">
         <div className="de-error" role="alert">
           <strong>{t.bar.cannotOpen}</strong>
-          <div>{error.message}</div>
+          <div>{errorText(error)}</div>
         </div>
       </div>
     )
@@ -889,6 +961,7 @@ function Viewer(props: DocViewerProps) {
       </div>
       {toast && <Toast text={toast} onDone={clearToast} />}
       {confirm && <ConfirmDialog title={t.bar.discardTitle} message={confirm.message} ok={t.bar.discardOk} onOk={confirm.run} onClose={() => setConfirm(null)} />}
+      {passwordPrompt && <PromptDialog key={passwordPrompt.n} spec={passwordPrompt.spec} onClose={() => setPasswordPrompt(null)} />}
       {renaming && client && (
         <PromptDialog
           spec={{
@@ -924,6 +997,7 @@ function Viewer(props: DocViewerProps) {
                       : t.kind[client.kind],
             ],
             ...(client.size > 0 ? [[t.details.fileSize, fmtBytes(client.size)] as [string, string]] : []),
+            ...(client.info?.encrypted ? [[t.password.detail, t.password.detailValue] as [string, string]] : []),
             ...(dirty ? [[t.details.status, t.details.unsaved] as [string, string]] : []),
           ]}
           stats={fileOps.current?.stats() ?? []}

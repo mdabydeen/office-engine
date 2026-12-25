@@ -18,6 +18,8 @@ export interface Imported {
   converted: boolean
   /** a preview of the source being edited (the shown document stays until it is ready) */
   live?: boolean
+  /** the password it was opened with, asked for before it is shown (kept in memory only) */
+  password?: string
 }
 
 /**
