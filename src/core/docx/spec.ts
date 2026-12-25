@@ -66,6 +66,14 @@ function cellContent(blocks: Block[]): Pick<CellSpec, 'paras' | 'tables'> {
   return tables.length ? { paras, tables } : { paras }
 }
 
+/**
+ * What names a table of the file (`Table.item`): the number of the body item it is in, for the first table of an item;
+ * those after it, where a content control holds several, are told apart by what is added.
+ */
+export const tableId = (item: number, nth: number): number => item + nth * 2 ** 32
+/** the body item a table of the file is in, and which of its tables it is */
+export const placeOfTable = (id: number): { item: number; nth: number } => ({ item: id % 2 ** 32, nth: Math.floor(id / 2 ** 32) })
+
 /** Write-back spec for a table regenerated from the editor model (`t.tid` set). */
 export function tableSpec(t: Table): TableSpec {
   return {

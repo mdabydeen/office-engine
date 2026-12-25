@@ -10,8 +10,8 @@
  */
 import { CommentStore, initialsOf, mentionsIn, paraIdFrom, type CommentUser, type DocComment } from '../comments'
 import { relOfType, type OpcPackage, type Rels } from '../opc'
-import { escAttr, escText } from '../raw'
-import { kid, kids, parseXml, type XEl } from '../xml'
+import { escAttr, escText, getAttr, isNode, kidOf, local, parseRaw, prefixOf, serialize, walkOoxml, type RChild, type RNode } from '../raw'
+import { DOCX_UNDERSTOOD, kid, kids, parseXml, type XEl } from '../xml'
 
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments'
 const REL_EX = 'http://schemas.microsoft.com/office/2011/relationships/commentsExtended'
@@ -185,10 +185,13 @@ export interface FixResult {
  * for each of its comments, or a reference alone, with the file's ids: as the file has them) keeps them as they are:
  * the body is then written the same whether it was edited and set back or never touched, and the references keep
  * their look.
+ *
+ * A thread with no reference anywhere gets one after its last end; `placeRefs` sees to those this puts between blocks
+ * (`fileRefs`: see there).
  */
-export function fixCommentMarks(xml: string, store: DocxComments, num: (id: string) => number): FixResult {
-  /** `root`: the thread of a root's own mark; `own`: the comment a mark is of (a reply's too), `thread` its thread */
-  type Tok = { at: number; end: number; kind: 's' | 'e' | 'r'; root?: string; W: string; rest?: string; own?: string; thread?: string }
+export function fixCommentMarks(xml: string, store: DocxComments, num: (id: string) => number, fileRefs: () => Set<number>): FixResult {
+  /** `root`: the thread of a root's own mark; `ns`: the namespaces declared on a range mark; `own`: the comment a mark is of (a reply's too), `thread` its thread */
+  type Tok = { at: number; end: number; kind: 's' | 'e' | 'r'; root?: string; W: string; ns: string; rest?: string; own?: string; thread?: string }
   const toks: Tok[] = []
   /** a reference run without its reference, when it holds anything else (text, a tab, a picture): that stays */
   const restOf = (run: string, W: string): string | undefined => {
@@ -215,8 +218,8 @@ export function fixCommentMarks(xml: string, store: DocxComments, num: (id: stri
     const own = v !== undefined && /^\d+$/.test(v) ? store.byNum.get(Number(v)) : undefined
     const c = own !== undefined ? store.get(own) : undefined
     const mark = { at: m.index, end: m.index + m[0].length, root: rootOf(v), own: c ? own : undefined, thread: c ? (c.parent ?? own) : undefined }
-    if (m[2]) toks.push({ ...mark, kind: m[2] === 'commentRangeStart' ? 's' : 'e', W: m[1] ?? '' })
-    else toks.push({ ...mark, kind: 'r', W: m[4] ?? '', rest: restOf(m[0], m[4] ?? '') })
+    if (m[2]) toks.push({ ...mark, kind: m[2] === 'commentRangeStart' ? 's' : 'e', W: m[1] ?? '', ns: (m[3].match(/\sxmlns(?::[^\s=]+)?\s*=\s*(?:"[^"]*"|'[^']*')/g) ?? []).join('') })
+    else toks.push({ ...mark, kind: 'r', W: m[4] ?? '', ns: '', rest: restOf(m[0], m[4] ?? '') })
   }
   if (!toks.length) return { xml, found: new Set() }
   const first = new Map<string, Tok>()
@@ -262,20 +265,109 @@ export function fixCommentMarks(xml: string, store: DocxComments, num: (id: stri
     if (t.rest) out.push(t.rest)
     const ids = t.root ? thread.get(t.root) : undefined
     if (!ids || !t.root) continue
-    const W = t.W
-    if (t.kind === 's' && first.get(t.root) === t) out.push(ids.map((id) => `<${W}commentRangeStart ${W}id="${num(id)}"/>`).join(''))
+    const { W, ns } = t
+    if (t.kind === 's' && first.get(t.root) === t) out.push(ids.map((id) => `<${W}commentRangeStart${ns} ${W}id="${num(id)}"/>`).join(''))
     if (t.kind === 'e' && lastE.get(t.root) === t) {
-      out.push(ids.map((id) => `<${W}commentRangeEnd ${W}id="${num(id)}"/>`).join(''))
+      out.push(ids.map((id) => `<${W}commentRangeEnd${ns} ${W}id="${num(id)}"/>`).join(''))
       // no reference anywhere: it follows the end
-      if (!lastR.has(t.root)) out.push(ids.map((id) => refRun(W, num(id))).join(''))
+      if (!lastR.has(t.root)) out.push(ids.map((id) => refRun(W, num(id), ns)).join(''))
     }
     if (t.kind === 'r' && lastR.get(t.root) === t) out.push(ids.map((id) => refRun(W, num(id))).join(''))
   }
   out.push(xml.slice(pos))
-  return { xml: out.join(''), found }
+  const lost = [...thread].filter(([root]) => !lastR.has(root)).map(([root, ids]): Lost => ({ root, nums: ids.map(num), cut: !lastE.has(root), bare: [], marks: [] }))
+  return { xml: lost.length ? placeRefs(out.join(''), found, lost, store, fileRefs) : out.join(''), found }
 }
 
-const refRun = (W: string, n: number) => `<${W}r><${W}commentReference ${W}id="${n}"/></${W}r>`
+/** a thread with no reference that the text of the body shows; `cut`: with no end mark either */
+interface Lost {
+  root: string
+  nums: number[]
+  cut: boolean
+  /** take out of the tree: the references put between blocks, the marks */
+  bare: (() => void)[]
+  marks: (() => void)[]
+  /** it has a reference after all, wherever that is; else how many paragraphs had ended at its start, and the last one of its range */
+  ref?: boolean
+  from?: number
+  para?: RNode
+}
+
+/** every element of raw XML, with its place (`inPara`: in a paragraph; a text box holds blocks again) */
+function each(list: RChild[], see: (n: RNode, l: string, list: RChild[], i: number, inPara: boolean) => void, inPara = false): void {
+  list.forEach((n, i) => {
+    if (!isNode(n)) return
+    const l = local(n.q)
+    see(n, l, list, i, inPara)
+    each(n.c, see, l === 'p' || (inPara && l !== 'txbxContent'))
+  })
+}
+const idOf = (n: RNode) => Number(getAttr(n, 'id', true) ?? NaN)
+
+/** the w:id of every comment reference in the XML of body items */
+export function refsIn(items: string[]): Set<number> {
+  const out = new Set<number>()
+  for (const x of items) if (x.includes('commentReference')) each(parseRaw(x), (n, l) => void (l === 'commentReference' && out.add(idOf(n))))
+  return out
+}
+
+/** the elements the reader finds blocks in (not a w:del around them: see `Converter.blocks`) */
+const BLOCKS_IN = new Set(['document', 'body', 'sdt', 'sdtContent', 'customXml', 'ins', 'smartTag', 'tbl', 'tr', 'tc'])
+
+/**
+ * A reference is a run: it stands in a paragraph. The one a thread of `lost` got after its last end, when that is
+ * between blocks (its own was in a table since deleted), goes to the end of the last paragraph of the range that the
+ * reader takes; with none left there, the thread goes with its marks, as one whose text is deleted does. (`fileRefs`:
+ * the references of the file as read. A thread that never had one, or that the reader never met, loses nothing by an
+ * edit elsewhere.)
+ */
+function placeRefs(xml: string, found: Set<string>, lost: Lost[], store: DocxComments, fileRefs: () => Set<number>): string {
+  const nodes = parseRaw(xml)
+  const of = new Map(lost.flatMap((t) => t.nums.map((n) => [n, t] as const)))
+  each(nodes, (n, l, list, i, inPara) => {
+    const ref = l === 'r' && !inPara ? kidOf(n, 'commentReference') : undefined
+    if (ref) of.get(idOf(ref))?.bare.push(() => (list[i] = ''))
+    if (!l.startsWith('comment')) return
+    const t = of.get(idOf(n))
+    if (l !== 'commentReference') t?.marks.push(() => (list[i] = ''))
+    else if (t && inPara) t.ref = true
+  })
+  const moved = lost.filter((t) => t.bare.length || t.cut)
+  if (!moved.length) return xml
+  let ended = 0
+  let last: RNode | undefined
+  const visit = (inPara: boolean) => (n: RNode): boolean => {
+    const l = local(n.q)
+    const t = l.startsWith('commentRange') ? of.get(idOf(n)) : undefined
+    if (t && l === 'commentRangeStart') t.from ??= ended
+    else if (t) t.para = t.from !== undefined && ended > t.from ? last : undefined
+    if (l === 'p' || l === 'txbxContent') walkOoxml(n, visit(l === 'p'), DOCX_UNDERSTOOD)
+    if (l === 'p') {
+      ended++
+      last = n
+    }
+    if (inPara) return l === 'txbxContent'
+    // (a cell merged into the one above it is not shown)
+    const merge = l === 'tc' ? kidOf(kidOf(n, 'tcPr'), 'vMerge') : undefined
+    return !BLOCKS_IN.has(l) || (!!merge && getAttr(merge, 'val', true) !== 'restart')
+  }
+  for (const n of nodes) if (isNode(n)) walkOoxml(n, visit(false), DOCX_UNDERSTOOD)
+  let had: Set<number> | undefined
+  for (const t of moved) {
+    for (const out of t.bare) out()
+    const { ref, para } = t
+    const read = store.orig.get(t.root)
+    if (ref) continue
+    if (para) para.c.push(t.nums.map((n) => refRun(prefixOf(para.q), n)).join(''))
+    else if (!read || (store.inBody.has(t.root) && (had ??= fileRefs()).has(read.num))) {
+      for (const out of t.marks) out()
+      found.delete(t.root)
+    }
+  }
+  return serialize(nodes)
+}
+
+const refRun = (W: string, n: number, ns = '') => `<${W}r${ns}><${W}commentReference ${W}id="${n}"/></${W}r>`
 
 /** the start / end marks and reference run a generated paragraph puts around its part of a thread's range */
 export const markStart = (W: string, id: string) => `<${W}commentRangeStart ${W}id="cm:${id}"/>`
