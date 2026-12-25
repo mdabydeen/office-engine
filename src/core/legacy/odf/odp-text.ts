@@ -297,23 +297,23 @@ function segments(p: ONode, base: Record<string, string>, env: TextEnv): Seg[] {
           space = true
           break
         case 'text:page-number':
-          out.push({ text: env.slideNo ? String(env.slideNo) : '‹#›', t, field: 'slidenum', raw: true })
+          out.push({ text: env.slideNo ? String(env.slideNo) : '‹#›', t, href, field: 'slidenum', raw: true })
           space = false
           break
         case 'text:page-count':
-          out.push({ text: String(env.slideCount), t, raw: true })
+          out.push({ text: String(env.slideCount), t, href, raw: true })
           space = false
           break
         case 'text:page-name':
         case 'loext:page-name':
-          if (env.slideName) out.push({ text: env.slideName, t, raw: true }), (space = false)
+          if (env.slideName) out.push({ text: env.slideName, t, href, raw: true }), (space = false)
           break
         case 'presentation:footer':
         case 'presentation:header':
         case 'presentation:date-time': {
           const v = k.name === 'presentation:footer' ? env.footer : k.name === 'presentation:header' ? env.header : env.dateTime
           const auto = k.name === 'presentation:date-time' && !!env.dateAuto
-          if (v || auto) out.push({ text: v ?? '', t, field: auto ? 'datetime' : undefined, raw: true }), (space = false)
+          if (v || auto) out.push({ text: v ?? '', t, href, field: auto ? 'datetime' : undefined, raw: true }), (space = false)
           break
         }
         default:

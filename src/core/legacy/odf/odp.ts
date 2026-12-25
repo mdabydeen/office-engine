@@ -304,6 +304,16 @@ export class OdpConverter {
     return name ? this.decls.get(kind)?.get(name) : undefined
   }
 
+  /** the texts of the footer, header and date fields of a page or its notes, by the declarations it names */
+  private footerValues(el: ONode): Pick<DrawEnv, 'footer' | 'header' | 'dateTime' | 'dateAuto'> {
+    const text = (kind: string) => {
+      const d = this.decl(kind, el.attrs[`presentation:use-${kind}-name`])
+      return d && textContent(d).trim()
+    }
+    const dateAuto = this.decl('date-time', el.attrs['presentation:use-date-time-name'])?.attrs['presentation:source'] === 'current-date'
+    return { footer: text('footer'), header: text('header'), dateTime: text('date-time') || (dateAuto ? this.savedDate() : undefined), dateAuto }
+  }
+
   /** the day the file was last saved, as its automatic dates say it until a program shows them */
   private savedDate(): string | undefined {
     const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(textContent(child(child(this.pkg.meta, 'office:meta'), 'dc:date') ?? '').trim())
@@ -320,11 +330,7 @@ export class OdpConverter {
     const bg = own ? `<p:bg><p:bgPr>${own}<a:effectLst/></p:bgPr></p:bg>` : dp['presentation:background-visible'] === 'false' ? `<p:bg><p:bgPr>${solid('FFFFFF')}<a:effectLst/></p:bgPr></p:bg>` : ''
     const dark = own ? darkFill(own) : dp['presentation:background-visible'] === 'false' ? false : m.dark
     // footer, date and time texts
-    const footer = this.decl('footer', page.attrs['presentation:use-footer-name'])
-    const dtDecl = this.decl('date-time', page.attrs['presentation:use-date-time-name'])
-    const header = this.decl('header', page.attrs['presentation:use-header-name'])
-    const dateAuto = dtDecl?.attrs['presentation:source'] === 'current-date'
-    const dateTime = (dtDecl && textContent(dtDecl).trim()) || (dateAuto ? this.savedDate() : undefined)
+    const said = this.footerValues(page)
     let bodyIdx = 0
     const ph = (cls: string) => {
       switch (cls) {
@@ -339,15 +345,16 @@ export class OdpConverter {
       }
     }
     const name = page.attrs['draw:name']
-    const env = this.env(part, m, { master: false, slideNo: k + 1, dark, ph, footer: footer && textContent(footer).trim(), header: header && textContent(header).trim(), dateTime, dateAuto, slideName: isDefaultName(name) ? `Slide ${k + 1}` : name })
+    const slideName = isDefaultName(name) ? `Slide ${k + 1}` : name
+    const env = this.env(part, m, { master: false, slideNo: k + 1, dark, ph, ...said, slideName })
     const drawer = new Drawer(env)
     let shapes = (await drawer.drawables(page)).map((d) => d.xml).join('')
     // the master's date, footer and slide number where the page shows them
     const show = (flag: string, def: boolean) => (dp[flag] === undefined ? def : dp[flag] === 'true')
     const onPage = new Set(children(page).map((c) => c.attrs['presentation:class']))
     const footers: [string, boolean][] = [
-      ['date-time', show('presentation:display-date-time', true) && (dateAuto || !!dateTime)],
-      ['footer', show('presentation:display-footer', true) && !!env.footer],
+      ['date-time', show('presentation:display-date-time', true) && (said.dateAuto || !!said.dateTime)],
+      ['footer', show('presentation:display-footer', true) && !!said.footer],
       ['page-number', show('presentation:display-page-number', false)],
     ]
     for (const [cls, on] of footers) {
@@ -363,14 +370,15 @@ export class OdpConverter {
     const hidden = (dp['presentation:visibility'] ?? page.attrs['presentation:visibility']) === 'hidden'
     const noMaster = dp['presentation:background-objects-visible'] === 'false'
     const nameAttr = isDefaultName(name) ? '' : ` name="${escAttr(name!)}"`
-    // speaker notes
+    // speaker notes, with the footer, header and date they name themselves
     const notesEl = child(page, 'presentation:notes')
-    const notesFrame = children(notesEl).find((f) => f.attrs['presentation:class'] === 'notes' && child(f, 'draw:text-box'))
+    const notesFrame = children(notesEl).find((f) => f.attrs['presentation:class'] === 'notes' && f.attrs['presentation:placeholder'] !== 'true' && child(f, 'draw:text-box'))
     let notes: [Part, string] | undefined
-    if (notesFrame && /\S/.test(textContent(notesFrame))) {
+    if (notesEl && notesFrame) {
       const notesPart = new Part(`ppt/notesSlides/notesSlide${k + 1}.xml`)
-      const paras = new Drawer(this.env(notesPart, m, { master: false, slideNo: k + 1, dark: false })).paragraphs(notesFrame)
-      if (/<a:(r|fld)[ >]/.test(paras)) notes = [notesPart, paras]
+      const paras = new Drawer(this.env(notesPart, m, { master: false, slideNo: k + 1, dark: false, ...this.footerValues(notesEl), slideName })).paragraphs(notesFrame)
+      // (a field alone is a text too)
+      if (/<a:fld[ >]|<a:t>\s*[^\s<]/.test(paras)) notes = [notesPart, paras]
     }
     if (notes) part.rel('notesSlide', `../notesSlides/notesSlide${k + 1}.xml`)
     this.comments(page, part, k)

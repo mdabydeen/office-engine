@@ -387,6 +387,40 @@ describe('OpenDocument presentation conversion', () => {
     expect(await part('ppt/presentation.xml')).toContain('<p:notesMasterIdLst>')
   })
 
+  test('fields in speaker notes: the values the notes name, not the page, also where a field is all the notes say', async () => {
+    const decls =
+      '<presentation:footer-decl presentation:name="f1">Page footer</presentation:footer-decl><presentation:footer-decl presentation:name="f2">Notes footer</presentation:footer-decl>' +
+      '<presentation:header-decl presentation:name="h1">Notes header</presentation:header-decl>' +
+      '<presentation:date-time-decl presentation:name="d1" presentation:source="fixed">March 2026</presentation:date-time-decl><presentation:date-time-decl presentation:name="d2" presentation:source="current-date"/>'
+    const notes = (text: string, use = '') =>
+      page(
+        `<presentation:notes${use}><draw:frame presentation:class="notes" svg:x="1cm" svg:y="10cm" svg:width="18cm" svg:height="10cm"><draw:text-box><text:p>${text}</text:p></draw:text-box></draw:frame></presentation:notes>`,
+        ' presentation:use-footer-name="f1"',
+      )
+    const { slides, part } = await open(
+      fodp({
+        body:
+          decls +
+          notes('<presentation:header/>, <presentation:footer/>, <presentation:date-time/>', ' presentation:use-header-name="h1" presentation:use-footer-name="f2" presentation:use-date-time-name="d1"') +
+          notes('<presentation:date-time/>', ' presentation:use-date-time-name="d2"') +
+          notes('<presentation:date-time/>', ' presentation:use-date-time-name="d1"') +
+          // (nothing named, nothing said)
+          notes('<presentation:footer/><presentation:date-time/>') +
+          notes(' <text:s/> ') +
+          notes('On <text:page-name/>') +
+          // (an empty notes page: its placeholder's text is the program's)
+          notes('Click to add notes <text:page-number/>').replace('presentation:class="notes"', 'presentation:class="notes" presentation:placeholder="true"') +
+          notes('<text:a xlink:href="https://example.org">Docs: <presentation:footer/></text:a>', ' presentation:use-footer-name="f2"'),
+      }),
+    )
+    const now = new Date()
+    expect(slides.map((s) => s.notes)).toEqual(['Notes header, Notes footer, March 2026', `${now.getMonth() + 1}/${now.getDate()}/${now.getFullYear()}`, 'March 2026', undefined, undefined, 'On Slide 6', undefined, 'Docs: Notes footer'])
+    expect(await part('ppt/notesSlides/notesSlide2.xml')).toMatch(/type="datetime1">.*<a:t><\/a:t><\/a:fld>/)
+    // a link around a field is on the field too
+    expect((await part('ppt/notesSlides/notesSlide8.xml'))!.match(/<a:hlinkClick r:id="rId\d+"\/>/g)).toHaveLength(2)
+    for (const n of [4, 5, 7]) await expect(part(`ppt/notesSlides/notesSlide${n}.xml`)).rejects.toThrow('Missing part')
+  })
+
   test('a picture cropped by fo:clip, an image fill, a table with merged cells, an embedded object', async () => {
     const auto =
       '<style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none" fo:clip="rect(0.75pt, 0.75pt, 0pt, 0.75pt)"/></style:style>' +
