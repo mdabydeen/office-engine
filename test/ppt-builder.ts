@@ -380,8 +380,8 @@ export class PptBuilder {
   private slides: SlideSpec[] = []
   /** document-level text defaults and the "other" text style */
   environmentStyles: Uint8Array[] = [masterStyle(TX.other, [{ pf: { align: 0, bullet: false }, cf: { font: 0, size: 18, color: schemeText(1), bold: false, italic: false, underline: false } }])]
-  /** headers and footers of slides: flags (1 date, 4 user date, 8 slide number, 0x20 footer) and footer text */
-  headersFooters?: { flags: number; footer?: string; date?: string }
+  /** headers and footers of slides: flags (1 date, 2 today's, 4 user date, 8 slide number, 0x20 footer), the date's format and the texts */
+  headersFooters?: { flags: number; format?: number; footer?: string; date?: string }
   /** slide size in master units */
   size: [number, number] = [5760, 4320]
   /** keep only this slide (previews of one slide in viewers that show the first) */
@@ -520,7 +520,7 @@ export class PptBuilder {
     docKids.push(env, dgg, list(1, sheets), box(0x07d0, []))
     if (this.headersFooters) {
       const hf = this.headersFooters
-      docKids.push(box(0x0fd9, [rec(0x0fda, cat(u16(0), u16(hf.flags))), ...(hf.date ? [cstring(hf.date, 0)] : []), ...(hf.footer ? [cstring(hf.footer, 2)] : [])], 3))
+      docKids.push(box(0x0fd9, [rec(0x0fda, cat(u16(hf.format ?? 0), u16(hf.flags))), ...(hf.date ? [cstring(hf.date, 0)] : []), ...(hf.footer ? [cstring(hf.footer, 2)] : [])], 3))
     }
     docKids.push(list(0, slides))
     if (notes.length) docKids.push(list(2, notes))

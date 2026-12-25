@@ -21,6 +21,8 @@ export interface TextEnv {
   footer?: string
   header?: string
   dateTime?: string
+  /** the date is the day's: a field, `dateTime` (may be empty) what it says until a program shows it */
+  dateAuto?: boolean
   /** automatic font color: white on dark backgrounds */
   dark: boolean
   /** relationship id of a link (an external URL or a slide) */
@@ -310,7 +312,8 @@ function segments(p: ONode, base: Record<string, string>, env: TextEnv): Seg[] {
         case 'presentation:header':
         case 'presentation:date-time': {
           const v = k.name === 'presentation:footer' ? env.footer : k.name === 'presentation:header' ? env.header : env.dateTime
-          if (v) out.push({ text: v, t, field: k.name === 'presentation:date-time' && env.slideNo ? 'datetime' : undefined, raw: true }), (space = false)
+          const auto = k.name === 'presentation:date-time' && !!env.dateAuto
+          if (v || auto) out.push({ text: v ?? '', t, field: auto ? 'datetime' : undefined, raw: true }), (space = false)
           break
         }
         default:
@@ -323,7 +326,7 @@ function segments(p: ONode, base: Record<string, string>, env: TextEnv): Seg[] {
   // trailing white space of the paragraph
   const last = out[out.length - 1]
   if (last && !last.raw && !last.br) last.text = last.text.replace(/ $/, '')
-  return out.filter((s) => s.text || s.br)
+  return out.filter((s) => s.text || s.br || s.field)
 }
 
 const clean = (s: string) => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '')
@@ -335,7 +338,9 @@ function runsXml(segs: Seg[], env: TextEnv): string {
   for (const s of segs) {
     const link = s.href ? env.link(s.href) : undefined
     const click = link ? `<a:hlinkClick r:id="${link}"${s.href!.startsWith('#') ? ' action="ppaction://hlinksldjump"' : ''}/>` : undefined
-    const rPr = rPrXml('rPr', s.t, env, click)
+    // (a date is shown in the language its run names: one without a language is written as US English)
+    const named = s.field !== 'datetime' || /^(?!zxx)[a-z]{2,3}$/i.test(s.t['fo:language'] ?? '')
+    const rPr = rPrXml('rPr', named ? s.t : { ...s.t, 'fo:language': 'en', 'fo:country': 'US' }, env, click)
     if (s.br) out += `<a:br>${rPrXml('rPr', s.t, env)}</a:br>`
     else if (s.field) out += `<a:fld id="${fieldId(env.nextField())}" type="${s.field === 'slidenum' ? 'slidenum' : 'datetime1'}">${rPr}<a:t>${escText(clean(s.text))}</a:t></a:fld>`
     else {

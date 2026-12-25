@@ -3,7 +3,7 @@
  * UserEditAtom of the "PowerPoint Document" stream; the chain of edits gives the persist directory (persist id →
  * stream offset, the latest edit wins), which locates the DocumentContainer, the slides, masters and notes.
  */
-import type { Cfb } from '../cfb'
+import { savedDate, type Cfb } from '../cfb'
 import { Rec, RT } from './records'
 import { ppt9 } from './text'
 
@@ -61,6 +61,8 @@ export class PptDocument {
   /** "don't show headers and footers on the title slide" */
   readonly omitTitlePlace: boolean
   readonly pictures?: Uint8Array
+  /** when the file was last saved: what its automatic dates say until a program shows them */
+  readonly saved?: Date
   /** PowerPoint 2000 extras of placeholder text: StyleTextProp9Atoms by slide id, with their text type */
   readonly outline9 = new Map<number, { type: number; style: Rec }[]>()
   private cryptRef = 0
@@ -73,6 +75,7 @@ export class PptDocument {
     if (!stream) throw new Error('Not a PowerPoint presentation')
     this.stream = stream
     this.pictures = cfb.stream(base + 'Pictures')
+    this.saved = savedDate(cfb)
     const docId = this.readPersist(cfb, base)
     const off = this.persist.get(docId)
     const doc = off !== undefined ? Rec.at(stream, off) : undefined

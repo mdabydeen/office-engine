@@ -12,7 +12,7 @@ import { writeZip, type PartData } from '../../zipwrite'
 import type { Cfb } from '../cfb'
 import { PptDocument, type HeadersFooters, type SlideRef } from './document'
 import { BlipStore, patternBmp, type Props } from './escher'
-import { dateText, emu, lvlXml, TextStyles, type TextEnv } from './paragraphs'
+import { emu, lvlXml, TextStyles, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
 import { allShapes, drawingOf, DrawingWriter, shapeInfo, type ShapeInfo } from './shapes'
 import { progTag, TX, type TextBlock } from './text'
@@ -326,7 +326,7 @@ export class PptConverter {
     const own = new Set(allShapes(dg).map((sp) => shapeInfo(sp).ph?.type).filter((t) => t !== undefined))
     if (hf && !(title && this.doc.omitTitlePlace)) {
       const want = new Set<number>()
-      if (hf.date && values?.date) want.add(7)
+      if (hf.date && values?.date !== '') want.add(7)
       if (hf.slideNumber) want.add(8)
       if (hf.footer && values?.footer) want.add(9)
       for (const t of own) want.delete(t!)
@@ -479,7 +479,7 @@ export class PptConverter {
 function hfValues(hf: HeadersFooters | undefined): TextEnv['values'] {
   if (!hf) return undefined
   const format = Math.max(0, Math.min(12, hf.format))
-  return { date: hf.userDate && !hf.todayDate ? (hf.userDateText ?? '') : dateText(format), footer: hf.footerText ?? '', header: hf.headerText ?? '', dateFormat: format }
+  return { date: hf.userDate && !hf.todayDate ? (hf.userDateText ?? '') : undefined, footer: hf.footerText ?? '', header: hf.headerText ?? '', dateFormat: format }
 }
 
 /** a master footer placeholder's text on a slide: its fields filled, or its text replaced by the slide's value */
@@ -488,6 +488,8 @@ function footerText(s: ShapeInfo, block: TextBlock | undefined, values: TextEnv[
   const kind = s.ph?.type === 9 ? 'footer' : s.ph?.type === 7 ? 'date' : undefined
   if (!kind || [...block.fields.values()].some((f) => f.kind === kind)) return block
   const value = values?.[kind]
+  // (an automatic date: a field in place of the text)
+  if (kind === 'date' && values && value === undefined) return { ...block, text: '*', fields: new Map([[0, { kind }]]), links: [] }
   if (value === undefined) return block
   return { ...block, text: value, fields: new Map(), links: [] }
 }

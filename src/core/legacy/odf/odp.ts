@@ -304,6 +304,12 @@ export class OdpConverter {
     return name ? this.decls.get(kind)?.get(name) : undefined
   }
 
+  /** the day the file was last saved, as its automatic dates say it until a program shows them */
+  private savedDate(): string | undefined {
+    const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(textContent(child(child(this.pkg.meta, 'office:meta'), 'dc:date') ?? '').trim())
+    return m ? `${Number(m[2])}/${Number(m[3])}/${m[1]}` : undefined
+  }
+
   private async writeSlide(page: ONode, k: number): Promise<{ notes?: [Part, string] }> {
     const m = this.masterOf(page)
     const part = new Part(`ppt/slides/slide${k + 1}.xml`)
@@ -317,8 +323,8 @@ export class OdpConverter {
     const footer = this.decl('footer', page.attrs['presentation:use-footer-name'])
     const dtDecl = this.decl('date-time', page.attrs['presentation:use-date-time-name'])
     const header = this.decl('header', page.attrs['presentation:use-header-name'])
-    let dateTime = dtDecl ? textContent(dtDecl).trim() : undefined
-    if (dtDecl?.attrs['presentation:source'] === 'current-date') dateTime = new Date().toLocaleDateString('en-US')
+    const dateAuto = dtDecl?.attrs['presentation:source'] === 'current-date'
+    const dateTime = (dtDecl && textContent(dtDecl).trim()) || (dateAuto ? this.savedDate() : undefined)
     let bodyIdx = 0
     const ph = (cls: string) => {
       switch (cls) {
@@ -333,14 +339,14 @@ export class OdpConverter {
       }
     }
     const name = page.attrs['draw:name']
-    const env = this.env(part, m, { master: false, slideNo: k + 1, dark, ph, footer: footer && textContent(footer).trim(), header: header && textContent(header).trim(), dateTime, slideName: isDefaultName(name) ? `Slide ${k + 1}` : name })
+    const env = this.env(part, m, { master: false, slideNo: k + 1, dark, ph, footer: footer && textContent(footer).trim(), header: header && textContent(header).trim(), dateTime, dateAuto, slideName: isDefaultName(name) ? `Slide ${k + 1}` : name })
     const drawer = new Drawer(env)
     let shapes = (await drawer.drawables(page)).map((d) => d.xml).join('')
     // the master's date, footer and slide number where the page shows them
     const show = (flag: string, def: boolean) => (dp[flag] === undefined ? def : dp[flag] === 'true')
     const onPage = new Set(children(page).map((c) => c.attrs['presentation:class']))
     const footers: [string, boolean][] = [
-      ['date-time', show('presentation:display-date-time', true) && !!dateTime],
+      ['date-time', show('presentation:display-date-time', true) && (dateAuto || !!dateTime)],
       ['footer', show('presentation:display-footer', true) && !!env.footer],
       ['page-number', show('presentation:display-page-number', false)],
     ]

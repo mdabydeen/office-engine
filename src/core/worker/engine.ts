@@ -33,7 +33,7 @@ import { checkedComment, type CommentStore } from '../comments'
 import { notesPage, slidePage, slideShare, type SlideShare } from '../pptx/draw'
 import { writePdf, type PdfOptions } from '../pdf/writer'
 import { docxPages, pickPages, readDocx } from '../docx/layout'
-import { checkTimeZone } from '../draw/zone'
+import { checkTimeZone, inTimeZone } from '../draw/zone'
 import { pageToSvg } from '../draw/svg'
 import { toPortable } from '../draw/portable'
 import type { DrawItem } from '../draw/types'
@@ -463,8 +463,10 @@ export class Engine {
     const at = new Map<number, number>()
     if (opts.notes !== 'only') which.forEach((s, k) => at.set(s, k))
     const share = slideShare()
+    // (one moment for all of them)
+    const now = opts.timeZone ? inTimeZone(new Date(), opts.timeZone) : new Date()
     for (const i of which) {
-      const model = await pres.slide(i)
+      const model = await pres.slide(i, now)
       const page = await this.slidePage(model, share)
       if (opts.notes !== 'only') slides.push({ ...page, items: retarget(page.items, at) })
       if (opts.notes) {

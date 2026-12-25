@@ -695,7 +695,7 @@ const pdf = await doc.call('pdf')                      // a Blob, application/pd
 await doc.call('pdf', { slides: [0, 2], title: 'Q3' }) // these slides; hidden ones only with `hidden: true`, even when named
 await doc.call('pdf', { notes: true })                 // notes pages after the slides ('only': instead of them)
 await doc.call('pdf', { pages: [0, 1] })               // a document: these pages (from 0); a page it does not have is a RangeError
-await doc.call('pdf', { timeZone: 'Europe/Berlin' })   // a document or a workbook: the zone its dates are written in (default the process's own); an unknown one is a RangeError
+await doc.call('pdf', { timeZone: 'Europe/Berlin' })   // the zone the file's dates are written in (default the process's own); an unknown one is a RangeError
 doc.on('warning', ({ text }) => {})                    // what could not be drawn as it is, once each
 const svg = await doc.call('pptx.svg', 0)              // a slide as an SVG picture, drawn as the PDF draws it
 // a workbook: every sheet shown (default), 'active', or a list; hidden ones only with `hidden: true`

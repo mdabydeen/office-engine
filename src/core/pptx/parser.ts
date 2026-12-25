@@ -2,6 +2,7 @@ import { colorOf, officeHex, type ColorCtx } from '../color'
 import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
+import { dateFieldText } from './date'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { EMU_PER_PX, emuToPx } from '../units'
@@ -214,10 +215,13 @@ const TITLE_SYMBOLS: Record<string, string> = {
 }
 const plainTitle = (paras: string[]) => paras.join(' ').replace(/[\uF000-\uF0FF]/g, (c) => TITLE_SYMBOLS[c] ?? '').replace(/\s+/g, ' ').trim()
 
+/** the text a run or field (`a:r`, `a:fld`) shows at `now`: an automatic date, else the text in the file */
+const shownText = (c: XEl, now: Date) => (c.n === 'fld' ? dateFieldText(c.a.type, kid(c, 'rPr')?.a.lang, now) : undefined) ?? textOf(kid(c, 't'))
+
 /** the text of the title placeholder in a slide's shape tree (groups included), or '' */
-function titleOf(tree: XEl | undefined): string {
+function titleOf(tree: XEl | undefined, now: Date): string {
   for (const c of tree?.c ?? []) {
-    const t = c.n === 'grpSp' ? titleOf(c) : c.n === 'sp' && ['title', 'ctrTitle'].includes(phOf(c)?.type ?? '') ? plainTitle(kids(kid(c, 'txBody'), 'p').map((p) => p.c.map((c) => c.n === 'br' ? ' ' : textOf(c)).join(''))) : ''
+    const t = c.n === 'grpSp' ? titleOf(c, now) : c.n === 'sp' && ['title', 'ctrTitle'].includes(phOf(c)?.type ?? '') ? plainTitle(kids(kid(c, 'txBody'), 'p').map((p) => p.c.map((c) => c.n === 'br' ? ' ' : c.n === 'fld' ? shownText(c, now) : textOf(c)).join(''))) : ''
     if (t) return t
   }
   return ''
@@ -444,7 +448,8 @@ export class PptxPresentation {
     return this.tableStyles
   }
 
-  async slide(index: number): Promise<SlideModel> {
+  /** a slide as it is shown at `now` (what its automatic dates say) */
+  async slide(index: number, now = new Date()): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const slide = await this.part(info.path)
@@ -453,7 +458,7 @@ export class PptxPresentation {
     const master = layout?.master
     const theme = master?.theme ?? parseTheme(undefined)
     const clrMap = clrMapOf(slide.root, layout?.clrMap ?? master?.clrMap ?? {})
-    const r = new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles())
+    const r = new SlideRenderer(this, slide, layout, master, theme, clrMap, index, await this.getTableStyles(), now)
     const els: SlideEl[] = []
     const showSlideMaster = slide.root.a.showMasterSp !== '0'
     if (master && showSlideMaster && layout?.root.a.showMasterSp !== '0') r.walk(master, master.spTree, identity, els, true)
@@ -484,7 +489,7 @@ export class PptxPresentation {
       ...(Object.keys(r.groups).length ? { groups: r.groups } : {}),
       hidden: slide.root.a.show === '0' || slide.root.a.show === 'false',
       title: r.title,
-      notes: await this.notesOf(slide.rels),
+      notes: await this.notesOf(slide.rels, now),
     }
   }
 
@@ -504,19 +509,19 @@ export class PptxPresentation {
   }
 
   /** every slide's title placeholder text ('' where there is none): its XML only, nothing laid out */
-  async titles(): Promise<string[]> {
+  async titles(now = new Date()): Promise<string[]> {
     const out: string[] = []
-    for (const s of this.meta.slides) out.push(titleOf((await this.part(s.path)).spTree))
+    for (const s of this.meta.slides) out.push(titleOf((await this.part(s.path)).spTree, now))
     return out
   }
 
   /** speaker notes: the text of the body placeholder of the slide's notes slide (paragraphs on lines) */
-  private async notesOf(slideRels: Rels): Promise<string | undefined> {
+  private async notesOf(slideRels: Rels, now: Date): Promise<string | undefined> {
     const rel = relOfType(slideRels, 'notesSlide')
     const root = rel && this.pkg.has(rel.target) ? await this.pkg.xml(rel.target) : undefined
     for (const sp of kids(path(root, 'cSld', 'spTree'), 'sp')) {
       if (path(sp, 'nvSpPr', 'nvPr', 'ph')?.a.type !== 'body') continue
-      const lines = kids(kid(sp, 'txBody'), 'p').map((p) => p.c.map((r) => (r.n === 'r' || r.n === 'fld' ? textOf(kid(r, 't')) : r.n === 'br' ? '\n' : '')).join(''))
+      const lines = kids(kid(sp, 'txBody'), 'p').map((p) => p.c.map((r) => (r.n === 'r' || r.n === 'fld' ? shownText(r, now) : r.n === 'br' ? '\n' : '')).join(''))
       const text = lines.join('\n')
       return text.trim() ? text : undefined
     }
@@ -983,6 +988,8 @@ class SlideRenderer {
     private clrMap: Record<string, string>,
     private index: number,
     private tableStyles: Map<string, XEl>,
+    /** the date automatic date fields show */
+    private now: Date,
   ) {}
 
   private cc(phClr?: string): ColorCtx {
@@ -1312,8 +1319,7 @@ class SlideRenderer {
         const src: [number, number] | undefined = c.n === 'r' || c.n === 'fld' || c.n === 'br' ? (gm ? gm[pi]?.runs[j++] : [pi, j++]) : undefined
         if (c.n === 'r' || c.n === 'fld') {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
-          let text = textOf(kid(c, 't'))
-          if (c.n === 'fld' && c.a.type === 'slidenum') text = String(this.index + 1)
+          const text = c.n === 'fld' && c.a.type === 'slidenum' ? String(this.index + 1) : shownText(c, this.now)
           const click = path(c, 'rPr', 'hlinkClick')
           const hrefId = click?.a['r:id']
           const rel = hrefId ? rels.get(hrefId) : undefined

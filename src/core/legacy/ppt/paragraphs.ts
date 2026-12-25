@@ -4,6 +4,7 @@
  * written on every paragraph and run, so the result does not depend on placeholder inheritance.
  */
 import { escAttr, escText } from '../../raw'
+import { dateText } from '../../pptx/date'
 import type { PptDocument } from './document'
 import { Rec, RT } from './records'
 import { readCF, readMasterStyle, readPF, TX, type CF, type Field, type MasterLevel, type PF, type TextBlock } from './text'
@@ -65,7 +66,7 @@ export interface TextEnv {
   link: (info: Rec) => string
   /** the slide number (undefined on masters and layouts: a slide number field) */
   slideNumber?: number
-  /** values of the date, footer and header fields; the headers and footers date format */
+  /** values of the date (undefined: automatic), footer and header fields; the headers and footers date format */
   values?: { date?: string; footer?: string; header?: string; dateFormat?: number }
   /** the number of the next field: counted per conversion, so that a file converted again gives the same bytes */
   nextField: () => number
@@ -254,62 +255,16 @@ function fieldXml(field: Field, cf: CF, env: TextEnv, link: string): string {
   const id = `{B6F15528-21DE-4FAA-801E-${env.nextField().toString(16).padStart(12, '0').toUpperCase()}}`
   if (field.kind === 'slidenum') return `<a:fld id="${id}" type="slidenum">${rPr}<a:t>${env.slideNumber ?? '‹#›'}</a:t></a:fld>`
   if (field.kind === 'date') {
-    // a footer's date on a slide: the slide's value (a fixed date, or today's)
+    // a footer's date on a slide: the slide's value, when it is a fixed date
     if (field.format === undefined && env.slideNumber !== undefined && env.values?.date !== undefined) {
       const t = env.values.date
       return t ? `<a:r>${rPr}<a:t>${escText(t)}</a:t></a:r>` : ''
     }
     const format = Math.min(12, field.format ?? env.values?.dateFormat ?? 0)
-    return `<a:fld id="${id}" type="datetime${format + 1}">${rPr}<a:t>${escText(dateText(format))}</a:t></a:fld>`
+    return `<a:fld id="${id}" type="datetime${format + 1}">${rPr}<a:t>${env.doc.saved ? escText(dateText(format, env.doc.saved)) : ''}</a:t></a:fld>`
   }
   const t = field.kind === 'footer' ? env.values?.footer : env.values?.header
   return t ? `<a:r>${rPr}<a:t>${escText(t)}</a:t></a:r>` : ''
-}
-
-const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
-
-/** a date in one of PowerPoint's 13 date / time formats (US English) */
-export function dateText(format = 0, d = new Date()): string {
-  const M = d.getMonth() + 1
-  const D = d.getDate()
-  const Y = d.getFullYear()
-  const yy = String(Y).slice(2)
-  const p2 = (n: number) => String(n).padStart(2, '0')
-  const H = d.getHours()
-  const h = H % 12 || 12
-  const ap = H < 12 ? 'AM' : 'PM'
-  const mm = p2(d.getMinutes())
-  const ss = p2(d.getSeconds())
-  const month = MONTHS[M - 1]
-  switch (format) {
-    case 1:
-      return `${DAYS[d.getDay()]}, ${month} ${p2(D)}, ${Y}`
-    case 2:
-      return `${D} ${month} ${Y}`
-    case 3:
-      return `${month} ${D}, ${Y}`
-    case 4:
-      return `${D}-${month.slice(0, 3)}-${yy}`
-    case 5:
-      return `${month} ${yy}`
-    case 6:
-      return `${month.slice(0, 3)}-${yy}`
-    case 7:
-      return `${M}/${D}/${Y} ${h}:${mm} ${ap}`
-    case 8:
-      return `${M}/${D}/${Y} ${h}:${mm}:${ss} ${ap}`
-    case 9:
-      return `${H}:${mm}`
-    case 10:
-      return `${H}:${mm}:${ss}`
-    case 11:
-      return `${h}:${mm} ${ap}`
-    case 12:
-      return `${h}:${mm}:${ss} ${ap}`
-    default:
-      return `${M}/${D}/${Y}`
-  }
 }
 
 /** a lookup of the run covering a character (runs given by their lengths); the last run extends to the end */
