@@ -7,8 +7,6 @@ import { escAttr } from '../../raw'
 import { child, children, type ONode, toHex, toPt } from './common'
 import { dict } from '../../dict'
 
-export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-
 /** points → twentieths of a point */
 export const tw = (pt: number) => Math.round(pt * 20)
 /** points → EMUs */

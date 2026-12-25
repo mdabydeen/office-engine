@@ -2,9 +2,10 @@
  * The styles of an OpenDocument text document as the DOCX converter uses them: named (common) styles become Word
  * styles, the automatic styles of paragraphs and spans direct formatting resolved on top of them.
  */
+import { XML_HEAD } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { child, children, type OdfPackage, type ONode } from './common'
-import { decodeName, displayName, fontSize, mergePP, paraProps, pPrXml, type PP, rPrXml, type RP, type Tab, textProps, wordStyleName, XML_HEAD } from './odt-props'
+import { decodeName, displayName, fontSize, mergePP, paraProps, pPrXml, type PP, rPrXml, type RP, type Tab, textProps, wordStyleName } from './odt-props'
 
 /** how a paragraph style resolves: the Word style and the direct formatting of its automatic styles */
 export interface ParaInfo {

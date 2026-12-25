@@ -1,4 +1,5 @@
 /** Word binary properties → WordprocessingML: run (w:rPr), paragraph (w:pPr), section (w:sectPr) and list levels. */
+import { WML_NS } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { applyPap, DEFAULT_PAP, type Brc, type Chp, type Pap, type Sep, type Tab } from './props'
 import type { Font, Lvl } from './styles'
@@ -253,14 +254,7 @@ export function lvlXml(ilvl: number, l: Lvl, rPr: string, pStyle?: string): stri
 }
 
 /** namespaces of the WordprocessingML parts */
-export const NS =
-  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
-  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
-  'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
-  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
-  'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
-  'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" ' +
-  'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="wps"'
+export const NS = `${WML_NS} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="wps"`
 
 /** text for w:t: lone surrogates and characters XML cannot hold are dropped */
 export function clean(s: string): string {

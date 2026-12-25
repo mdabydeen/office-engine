@@ -3,7 +3,7 @@
  * paragraphs from their marks, tables from the in-table paragraphs and row ends, runs with fields, notes, pictures.
  */
 import { escAttr, escText } from '../../raw'
-import type { Part } from '../../iwork/ooxml'
+import type { Part } from '../../ooxml'
 import { FIELD_NAMES, FLT, formValue, hyperlink, dttm, type FieldInfo, type Frame } from './fields'
 import type { DocModel } from './model'
 import { Pictures } from './pictures'

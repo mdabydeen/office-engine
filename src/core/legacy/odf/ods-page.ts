@@ -1,4 +1,4 @@
-/** The page setup, view settings and comment shapes of the sheets of an OpenDocument spreadsheet, as XLSX writes them. */
+/** The page setup and view settings of the sheets of an OpenDocument spreadsheet, as XLSX writes them. */
 import { escText } from '../../raw'
 import { child, children, textContent, toPt, type OdfStyles, type ONode } from './common'
 
@@ -158,27 +158,3 @@ export function pageSetup(st: OdfStyles, master: string | undefined): { xml: str
   }
   return { xml, fit }
 }
-
-/** the VML shapes Excel shows notes with */
-export function vmlNotes(notes: { r: number; c: number; shown: boolean }[], block: number): string {
-  const blocks = Array.from({ length: Math.ceil((notes.length + 1) / 1024) }, (_, i) => block + i).join(',')
-  const shapes = notes
-    .map(({ r, c, shown }, i) => {
-      const id = block * 1024 + i + 1
-      return (
-        `<v:shape id="_x0000_s${id}" type="#_x0000_t202" style="position:absolute;margin-left:59.25pt;margin-top:1.5pt;width:108pt;height:59.25pt;z-index:${i + 1};visibility:${shown ? 'visible' : 'hidden'}" fillcolor="#ffffe1" o:insetmode="auto">` +
-        `<v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/>` +
-        `<v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox>` +
-        `<x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>${c + 1}, 15, ${r}, 2, ${c + 3}, 15, ${r + 4}, 16</x:Anchor>` +
-        `<x:AutoFill>False</x:AutoFill><x:Row>${r}</x:Row><x:Column>${c}</x:Column>${shown ? '<x:Visible/>' : ''}</x:ClientData></v:shape>`
-      )
-    })
-    .join('')
-  return (
-    `<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel">` +
-    `<o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="${blocks}"/></o:shapelayout>` +
-    `<v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>` +
-    `${shapes}</xml>`
-  )
-}
-

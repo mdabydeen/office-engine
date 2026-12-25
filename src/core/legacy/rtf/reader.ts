@@ -2,7 +2,7 @@
  * The RTF interpreter: a stack of group states (destination, character and paragraph properties, `\uc`), control
  * words applied to it, and text flowing into stories (body, headers / footers, notes, text boxes) as WordprocessingML.
  */
-import { Part } from '../../iwork/ooxml'
+import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { charsetCp, CP_SYMBOL, knownCp } from './codepage'
 import { symbolToUnicode } from './symbol'

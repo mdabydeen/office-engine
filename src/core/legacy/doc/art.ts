@@ -13,18 +13,6 @@ export interface Blip {
   bounds?: { l: number; t: number; r: number; b: number; cx: number; cy: number }
 }
 
-/** an image's content type */
-export const IMAGE_TYPES: Record<Blip['ext'], string> = {
-  png: 'image/png',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  bmp: 'image/bmp',
-  emf: 'image/x-emf',
-  wmf: 'image/x-wmf',
-  pict: 'image/pict',
-  tiff: 'image/tiff',
-}
-
 const MAX_DEPTH = 12
 
 /** A BLIP record (OfficeArtBlip*) at `off` → the image bytes. */
