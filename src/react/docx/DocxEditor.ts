@@ -774,7 +774,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         this.put(l.pa, p)
         // converted with the styles as they are by now
         this.lookAt.set(p, this.styleGen)
-        this.heir.set(was, p)
+        this.converted(was, p)
         rebuilt.add(l.pa)
       })
       touched = true
@@ -789,7 +789,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         if ((loc.list[loc.index - 1] as Paragraph | undefined)?.pid === p.pid) continue
         const q = { ...p, marker: m ? { text: m.text, s: m.s, tab: m.tab } : undefined, lst: m?.lst }
         this.put(loc.pa, q)
-        this.heir.set(p, q)
+        this.converted(p, q)
         touched = true
       }
     }
@@ -835,8 +835,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.st.blocks.forEach((x, i) => {
       if (x !== first && !sameBlock(first, x)) return
       const n = this.runOf(list, i)
-      // (as many after one part as after another: the part itself, when it is still the block the list has)
-      if (!best || n > best.n || (n === best.n && x === first)) best = { bi: i, n }
+      // (as many after one part as after another: the part itself, when nobody edited it since)
+      if (!best || n > best.n || (n === best.n && this.sameNow(first, x))) best = { bi: i, n }
     })
     // (a block without an id that is no longer the same object: where it was)
     return best ?? (first.t === 'p' || first.t === 'tbl' ? undefined : { bi: empty, n: this.runOf(list, empty) })
@@ -1778,18 +1778,27 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** paragraph → the count its look was computed at (absent: when the document was read) */
   private lookAt = new WeakMap<Paragraph, number>()
   private passing = false
-  /** paragraph → the one that took its place when it was converted again (same content, the look of the styles by then) */
-  private heir = new WeakMap<Paragraph, Paragraph>()
+  /**
+   * paragraph → the number it shares with every object it became by being converted again (same content, the look of the
+   * styles by then). Not which one took the place of which: the history puts an older one back, which is converted anew,
+   * and they are all the same paragraph. An edit makes an object without one.
+   */
+  private version = new WeakMap<Paragraph, number>()
+  private versions = 0
 
-  /** `p` as it stands now: converted again or not, the same paragraph as long as nobody edited it */
-  private latest(p: Paragraph): Paragraph {
-    for (let n = this.heir.get(p); n; n = this.heir.get(p)) p = n
-    return p
+  /** `now` takes the place of `was`, whose content it has */
+  private converted(was: Paragraph, now: Paragraph) {
+    let v = this.version.get(was)
+    if (v === undefined) this.version.set(was, (v = ++this.versions))
+    this.version.set(now, v)
   }
 
   /** whether `now` is the block `was`, as it was put in the document: nobody edited it since (converted again, at most) */
   sameNow(was: Block, now: Block): boolean {
-    return was === now || (was.t === 'p' && this.latest(was) === now)
+    if (was === now) return true
+    if (was.t !== 'p' || now.t !== 'p') return false
+    const v = this.version.get(was)
+    return v !== undefined && v === this.version.get(now)
   }
 
   /** takes in the answer of a style call: the picker's list and, when styles look different now, what shows them */
@@ -2029,10 +2038,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     const style = res.changed.length ? { id, undo: res.undo, redo: look } : undefined
     // the paragraphs picked, where they are now; edited meanwhile, they stay as they are and the style keeps its look
     const where = () => {
-      const now = this.latest(src)
-      const at = this.locate(src.pid!).find((l) => l.list[l.index] === now)?.pa
+      const at = this.locate(src.pid!).find((l) => this.sameNow(src, l.list[l.index]))?.pa
       const pas = at === undefined ? [] : picked.map((_, i) => shiftPa(at, i))
-      return pas.length > 0 && pas.every((pa, i) => this.para(pa) === this.latest(picked[i])) ? pas : null
+      return pas.length > 0 && pas.every((pa, i) => {
+        const p = this.para(pa)
+        return p && this.sameNow(picked[i], p)
+      }) ? pas : null
     }
     const alone = () => {
       if (!style) return false
@@ -2041,10 +2052,11 @@ export class DocxEditor implements RichHost<Paragraph> {
       this.emitState(this.input.sel())
       return true
     }
-    if (!where()) return alone()
+    const here = where()
+    if (!here) return alone()
     // nothing to do to them: they have the style, and it already looked like them
     if (!style && picked.every((p) => p.sid === id)) return false
-    const cur = picked.map((p) => this.latest(p))
+    const cur = here.map((pa) => this.para(pa)!)
     // They get the style. What their text sets itself and the style gives now is dropped, so that the next look given
     // to the style reaches this text too; kept where dropping it would show (it overrides a table or character style).
     const ref = runLook((runAt(src.runs as RRun[], o) as (Inline & { t: 'text' }) | undefined)?.s)
@@ -2171,7 +2183,7 @@ export class DocxEditor implements RichHost<Paragraph> {
             const pa = shiftPa(cur.pa, i)
             this.put(pa, p!)
             this.lookAt.set(p!, gen)
-            this.heir.set(g.parts[i], p!)
+            this.converted(g.parts[i], p!)
             caret ||= sel?.a.pa === pa || sel?.f.pa === pa
           })
           // text typed into an empty paragraph starts from the formatting kept for it: converted with that edit
