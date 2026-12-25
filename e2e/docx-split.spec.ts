@@ -129,6 +129,42 @@ async function wholeLines(v: Viewer, pa: number, text: string) {
   )
 }
 
+describe('Tab in a table', () => {
+  test('goes to the first paragraph that takes text, past a table at the start of the cell', async () => {
+    const cell = (body: string) => `<w:tc><w:tcPr><w:tcW w:w="3120" w:type="dxa"/></w:tcPr>${body}</w:tc>`
+    const outer = `<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/><w:gridCol w:w="3120"/></w:tblGrid><w:tr>${cell(para('one'))}${cell(table([['inner']], { widths: [2000] }) + para('two'))}${cell(para('three'))}</w:tr></w:tbl>`
+    const v = await open(bareDocx(para('Before') + outer + para('After')))
+    await v.page.locator('[data-pa="1.0.0.0"]').click()
+    for (const c of ['1', '2', '3']) {
+      await v.page.keyboard.insertText(c)
+      if (c !== '3') await v.page.keyboard.press('Tab')
+      await v.page.waitForTimeout(150)
+    }
+    const t = (await docxBlocks((await v.save()).bytes)).find((b): b is Table => b.t === 'tbl')!
+    // (Tab selects the text of the cell: typing replaces it)
+    const own = t.rows[0].cells.map((c) => c.blocks.map((b) => (b.t === 'p' ? paraText(b) : '')).join(''))
+    expect(own[0]).toContain('1')
+    expect(own.slice(1)).toEqual(['2', '3'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('stays in the last cell that takes text when those after it do not: no row is added in between', async () => {
+    const cell = (body: string) => `<w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${body}</w:tc>`
+    const inner = table([['inner']], { widths: [2000] })
+    // (the table is all the document holds: a new row has no paragraph of the body to be made from)
+    const v = await open(bareDocx(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/><w:gridCol w:w="4680"/></w:tblGrid><w:tr>${cell(para('one'))}${cell(para('two'))}</w:tr><w:tr>${cell(inner)}${cell(inner)}</w:tr></w:tbl>`))
+    await v.page.locator('[data-pa="0.0.1.0"]').click()
+    await v.page.keyboard.press('Tab')
+    await v.page.waitForTimeout(150)
+    await v.page.keyboard.insertText('2')
+    await v.page.waitForTimeout(200)
+    const t = (await docxBlocks((await v.save()).bytes)).find((b): b is Table => b.t === 'tbl')!
+    expect(t.rows.length).toBe(2)
+    expect(t.rows[0].cells.map((c) => c.blocks.map((b) => (b.t === 'p' ? paraText(b) : '')).join(''))).toEqual(['one', 'two2'])
+    expect(v.errors).toEqual([])
+  })
+})
+
 describe('a paragraph longer than the rest of a page', () => {
   test('goes on at the top of the next page: no gap, no text lost or shown twice, its lines as when whole', async () => {
     const long = words(420)
@@ -393,6 +429,22 @@ describe('editing a paragraph split across pages', () => {
     expect((await caretAt(v, 30)).page).toBe(1)
     text = await joined(v, 30)
     expect(await savedText(v, 30)).toBe(text)
+    expect(v.errors).toEqual([])
+  })
+
+  test('ArrowLeft right after a letter typed at the page cut does not pass the letter', async () => {
+    const v = await open(doc(), 0.5)
+    const cut = (await parts(v, 30))[1].from
+    await setSel(v, 30, [1, 0])
+    // in the same task: the letter is not drawn yet, the DOM caret is still before it
+    await v.page.evaluate(() => {
+      const root = document.querySelector('.de-pages')!
+      root.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true, composed: true }))
+      root.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true, composed: true }))
+    })
+    await v.page.waitForTimeout(200)
+    expect(await joined(v, 30)).toBe(long.slice(0, cut) + 'x' + long.slice(cut))
+    expect((await caretAt(v, 30)).o).toBeGreaterThanOrEqual(cut)
     expect(v.errors).toEqual([])
   })
 

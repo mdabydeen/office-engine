@@ -34,6 +34,11 @@ export interface RichHost<P extends RichPara = RichPara> {
   backspaceAtStart?(pa: string, p: P): boolean
   /** Tab inside a paragraph (e.g. indent list); true when handled */
   tab?(sel: Sel, shift: boolean): boolean
+  /**
+   * The input moved the caret itself (not the browser): an edit still to be drawn does not take it back. null: it holds
+   * a select-all, which it draws again itself.
+   */
+  moved?(sel: Sel | null): void
   /** Enter in an empty paragraph (e.g. leave a list); true when handled */
   enterAtEmpty?(pa: string, p: P): boolean
   /** line breaks stay inside this paragraph (a code block): Enter and pasted lines make "\n", not paragraphs */
@@ -695,6 +700,7 @@ export class RichInput {
     const dom: Sel = first && last ? { a: { pa: first.dataset.pa!, o: partOf(first)[0] }, f: { pa: last.dataset.pa!, o: Math.min(partOf(last)[1], plen(this.host.para(last.dataset.pa!)!.runs)) } } : all
     this.restore(dom)
     this.override = { model: all, dom: this.readSel() ?? dom, acts: this.acts }
+    this.host.moved?.(null)
     this.host.onSelection?.(all)
     return true
   }
@@ -909,14 +915,16 @@ export class RichInput {
         return
       }
     }
+    // (where the caret is going to be, not where the view still shows it: the letter typed before may not be drawn yet)
+    const due = this.expected
+    const at = NAV.has(e.key) ? this.live() : null
     if (NAV.has(e.key)) this.expected = null
-    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey && this.crossPart(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey)) {
+    if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.altKey && this.crossPart(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey, due)) {
       e.preventDefault()
       return
     }
     if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !mod && !e.shiftKey && !e.altKey) {
-      const sel = this.live()
-      if (sel && collapsed(sel) && this.host.arrow?.(sel, e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault()
+      if (at && collapsed(at) && this.host.arrow?.(at, e.key === 'ArrowRight' ? 1 : -1)) e.preventDefault()
       return
     }
     if (e.key === 'Tab' && !mod) {
@@ -930,16 +938,17 @@ export class RichInput {
   /**
    * ArrowRight at the end of a part of a paragraph split across pages, ArrowLeft at the start of one: the browser would
    * move to the other part at the same offset (the caret seems stuck). The caret moves one character into it instead,
-   * as over the end of a line. `extend`: Shift, the selection grows.
+   * as over the end of a line. `extend`: Shift, the selection grows. `due`: the caret of an edit still to be drawn; while
+   * the DOM caret is another, no move is reckoned from it.
    */
-  private crossPart(dir: 1 | -1, extend: boolean): boolean {
+  private crossPart(dir: 1 | -1, extend: boolean, due: Sel | null): boolean {
     const root = this.root
     const s = root && selPoints(root)
     const el = s?.focusNode && (s.focusNode.nodeType === 1 ? (s.focusNode as Element) : s.focusNode.parentElement)?.closest<HTMLElement>('[data-pa]')
     if (!root || !el || !root.contains(el) || (el.dataset.from === undefined && el.dataset.to === undefined)) return false
     const sel = this.readSel()
     const p = sel && this.host.para(sel.f.pa)
-    if (!sel || !p || (!extend && !collapsed(sel))) return false
+    if (!sel || !p || (!extend && !collapsed(sel)) || (due && !sameSel(sel, due))) return false
     const [from, to] = partOf(el)
     const text = runsText(p.runs)
     let o: number
@@ -947,7 +956,9 @@ export class RichInput {
     else if (dir === -1 && from > 0 && sel.f.o <= from) o = prevBoundary(text, from)
     else return false
     const f = { pa: sel.f.pa, o }
-    if (!this.restore(extend ? { a: sel.a, f } : caret(f))) return false
+    const next = extend ? { a: sel.a, f } : caret(f)
+    if (!this.restore(next)) return false
+    this.host.moved?.(next)
     // shown: the view scrolls to it (the browser does that for the caret it moves itself)
     const n = getSel(root)?.focusNode
     const r = n && document.createRange()

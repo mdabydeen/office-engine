@@ -1126,21 +1126,45 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replace(r.pas, next, sel, { label: 'para', want: true })
   }
 
+  /**
+   * The caret was moved while the view was yet to draw an edit (or the worker's answer to one): once drawn, the caret
+   * goes to where it was moved, not back to where the edit left it. null: a select-all, put back by `repair`.
+   */
+  moved(sel: Sel | null) {
+    if (!this.pendSel) return
+    this.pendingSel = sel
+    this.pendingNoRefocus = false
+  }
+
+  /** Moves the caret (or selection); when that place is not drawn, the view goes there. */
+  private moveTo(sel: Sel) {
+    if (this.input.restore(sel)) return this.moved(sel)
+    this.pendingSel = sel
+    this.pendingNoRefocus = false
+    this.changed()
+  }
+
   tab(sel: Sel, shift: boolean): boolean {
     if (sel.f.pa.includes('.')) {
       // move between table cells (Tab on the last cell adds a row)
       const [bi, ri, ci] = sel.f.pa.split('.').map(Number)
       const t = this.st.blocks[bi] as Table
       const cells = t.rows.flatMap((r, i) => r.cells.map((_, j) => [i, j] as [number, number]))
-      const k = cells.findIndex(([i, j]) => i === ri && j === ci) + (shift ? -1 : 1)
-      if (k >= cells.length && !shift) {
+      // the first paragraph of a cell that takes text (a cell may start with a table, or hold nothing to type in)
+      const target = ([i, j]: [number, number]) => t.rows[i].cells[j].blocks.map((_, b) => `${bi}.${i}.${j}.${b}`).find((pa) => this.para(pa))
+      const step = shift ? -1 : 1
+      let k = cells.findIndex(([i, j]) => i === ri && j === ci) + step
+      if (k >= cells.length) {
         this.tableOp('rowBelow')
         return true
       }
-      const [nr, nc] = cells[Math.max(0, k)]
-      const pa = `${bi}.${nr}.${nc}.0`
-      const p = this.para(pa)
-      this.input.restore({ a: { pa, o: 0 }, f: { pa, o: p ? plen(p.runs as RRun[]) : 0 } })
+      while (cells[k] && !target(cells[k])) k += step
+      // (none of the cells after this one takes text: the caret stays)
+      if (k >= cells.length) return true
+      // (Shift+Tab in the first cell selects its text)
+      const pa = target(cells[k] ?? [ri, ci])
+      const p = pa && this.para(pa)
+      if (p) this.moveTo({ a: { pa, o: 0 }, f: { pa, o: plen(p.runs as RRun[]) } })
       return true
     }
     const p = this.para(sel.a.pa)
@@ -1191,8 +1215,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (ci !== row.cells.length - 1 || pi !== row.cells[ci].blocks.length - 1) return false
     const after = String(bi + 1)
     if (!this.para(after)) return false
-    const to = { a: { pa: after, o: 0 }, f: { pa: after, o: 0 } }
-    if (!this.input.restore(to)) this.pendingSel = to
+    this.moveTo({ a: { pa: after, o: 0 }, f: { pa: after, o: 0 } })
     return true
   }
 
@@ -2156,7 +2179,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** selects the inline object at (pa, o) */
   selectObject(pa: string, o: number) {
     const sel = { a: { pa, o }, f: { pa, o: o + 1 } }
-    this.input.restore(sel)
+    this.moveTo(sel)
     this.onSelection(sel)
   }
 
